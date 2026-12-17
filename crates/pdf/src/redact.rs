@@ -271,7 +271,7 @@ fn hit_glyphs<'a>(
     Ok(hits)
 }
 
-fn redact_page(
+pub(crate) fn redact_page(
     doc: &mut Document,
     number: u32,
     pid: ObjectId,
@@ -326,7 +326,12 @@ pub fn redact_unreached(
     let un = crate::unreached(doc, lim)?;
     let mut next = 0usize;
     for fid in un.forms {
-        let scan = crate::interp::scan_form(doc, fid, lim)?;
+        let scan = match crate::interp::scan_form(doc, fid, lim) {
+            Ok(s) => s,
+            // 관대한 모드: 못 읽는 미사용 스트림은 건너뛴다(scan 보고의 `damaged`에 이미 올라 있다).
+            Err(Error::Pdf(_)) if lim.lenient => continue,
+            Err(e) => return Err(e),
+        };
         let (t, v) = (
             crate::text::build(&scan.glyphs),
             crate::text::build_visual(&scan.glyphs),
@@ -351,7 +356,11 @@ pub fn redact_unreached(
         }
     }
     for pid in un.pages {
-        let info = crate::analyze_page(doc, 0, pid, lim)?;
+        let info = match crate::analyze_page(doc, 0, pid, lim) {
+            Ok(i) => i,
+            Err(Error::Pdf(_)) if lim.lenient => continue,
+            Err(e) => return Err(e),
+        };
         let found = crate::findings_for(&info, det, &mut next);
         let rects: Vec<Rect> = found.into_iter().flat_map(|f| f.rects).collect();
         if !rects.is_empty() {

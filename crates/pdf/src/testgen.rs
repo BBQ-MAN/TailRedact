@@ -170,20 +170,22 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
     let mut b = Builder::new();
     let catalog = b.reserve();
     let pages_id = b.reserve();
-    let cid = |b: &mut Builder, name: &str, enc: &str, extra: &str| {
+    // 폭 `W`는 CID 기준: UCS2 글꼴은 ASCII가 CID 1~95, Identity는 코드=CID.
+    let cid = |b: &mut Builder, name: &str, enc: &str, w: &str, extra: &str| {
         let d = b.add(format!(
-            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> /DW 1000 /W [32 126 500] >>"
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> /DW 1000 /W [{w}] >>"
         ));
         b.add(format!(
             "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /{enc} /DescendantFonts [{d} 0 R] {extra} >>"
         ))
     };
-    let f1 = cid(&mut b, "HYSMyeongJo-Medium", "UniKS-UCS2-H", "");
+    let f1 = cid(&mut b, "HYSMyeongJo-Medium", "UniKS-UCS2-H", "1 95 500", "");
     let tu = b.add_stream("", CMAP_IDENTITY.as_bytes(), false);
     let f3 = cid(
         &mut b,
         "HYGoThic-Medium",
         "Identity-H",
+        "32 126 500",
         &format!("/ToUnicode {tu} 0 R"),
     );
     let f2 = b.add(format!(

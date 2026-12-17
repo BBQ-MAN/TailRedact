@@ -3,9 +3,10 @@
 use crate::font::Font;
 use crate::{Error, Limits};
 use lopdf::content::{Content, Operation};
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::rc::Rc;
 
 /// 쪽 좌표계(기본 사용자 공간, 단위 pt)의 사각형.
@@ -108,6 +109,8 @@ pub struct PageScan {
     pub glyphs: Vec<Glyph>,
     pub images: Vec<ImageUse>,
     pub warnings: Vec<String>,
+    /// 해석하지 못해 건너뛴 스트림(관대한 모드에서만 채워진다). 비어 있지 않으면 그 쪽은 "놓쳤을 수 있음".
+    pub damaged: Vec<String>,
     pub mediabox: Option<Rect>,
 }
 
@@ -207,11 +210,58 @@ struct Interp<'a> {
     ops_seen: usize,
 }
 
+/// 스트림을 푼다. lopdf는 압축이 중간에 깨져도 앞부분만 조용히 돌려주므로(개인정보를 놓치는 조용한 잘림),
+/// 단일 FlateDecode는 끝까지 풀리는지 직접 확인하고 실패하면 오류로 한다. 체크섬(adler32)만 틀린 것은 뷰어처럼 허용한다.
+pub(crate) fn decode_stream(st: &Stream, max: usize) -> Result<Vec<u8>, Error> {
+    let single_flate = matches!(st.filters(), Ok(f) if f.len() == 1 && f[0] == b"FlateDecode")
+        && st.dict.get(b"DecodeParms").is_err();
+    let c = &st.content;
+    // zlib 머리(CM=8, FCHECK 통과, 사전 없음)가 맞을 때만 raw deflate로 직접 푼다.
+    if single_flate
+        && c.len() > 2
+        && c[0] & 0x0f == 8
+        && (u16::from(c[0]) << 8 | u16::from(c[1])) % 31 == 0
+        && c[1] & 0x20 == 0
+    {
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(&c[2..])
+            .take(max as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| Error::Pdf(format!("압축 스트림이 손상됨(끝까지 풀리지 않음): {e}")))?;
+        if out.len() > max {
+            return Err(Error::Limit(
+                "스트림 압축해제 크기가 상한을 넘었습니다".into(),
+            ));
+        }
+        return Ok(out);
+    }
+    st.decompressed_content_with_limit(max)
+        .map_err(|e| Error::Pdf(format!("압축 해제 실패: {e}")))
+}
+
+/// 쪽의 콘텐츠 스트림들을 줄바꿈으로 이어 붙인다(`decode_stream`으로 푼다).
+fn page_bytes(doc: &Document, page: ObjectId, lim: &Limits) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    for id in doc.get_page_contents(page) {
+        let Ok(Object::Stream(st)) = doc.get_object(id) else {
+            continue;
+        };
+        out.extend(decode_stream(
+            st,
+            lim.max_stream_bytes.saturating_sub(out.len()),
+        )?);
+        out.push(b'\n');
+    }
+    Ok(out)
+}
+
 pub fn scan_page(doc: &Document, page: ObjectId, lim: &Limits) -> Result<PageScan, Error> {
-    let bytes = doc
-        .get_page_content_with_limit(page, lim.max_stream_bytes)
-        .map_err(|e| Error::Pdf(format!("쪽 내용 해석 실패: {e}")))?;
-    let ops = decode(&bytes, lim)?;
+    let bytes = page_bytes(doc, page, lim).map_err(|e| match e {
+        Error::Pdf(m) => Error::Pdf(format!("쪽 내용 해석 실패: {m}")),
+        o => o,
+    })?;
+    let mut damaged = Vec::new();
+    let ops = decode(&bytes, lim, &mut damaged)?;
     let res = inherited(doc, page, b"Resources").and_then(|o| o.as_dict().ok());
     let mut it = Interp {
         doc,
@@ -224,6 +274,7 @@ pub fn scan_page(doc: &Document, page: ObjectId, lim: &Limits) -> Result<PageSca
         active_forms: BTreeSet::new(),
         ops_seen: 0,
     };
+    it.scan.damaged = damaged;
     it.scan.mediabox = page_mediabox(doc, page);
     it.run(StreamRef::Page, &ops, res, ID, 0)?;
     it.scan.ops = ops;
@@ -236,17 +287,32 @@ pub fn scan_page(doc: &Document, page: ObjectId, lim: &Limits) -> Result<PageSca
     Ok(it.scan)
 }
 
-fn decode(bytes: &[u8], lim: &Limits) -> Result<Vec<Operation>, Error> {
-    // 해석 못 하는 토큰에서 조용히 멈추면 그 뒤의 개인정보를 놓친다 → 엄격하게 해석하고 실패하면 오류(fail-closed)
-    let c = Content::decode_strict(bytes).map_err(|e| {
-        Error::Pdf(format!(
+/// 기본은 엄격하다: 해석 못 하는 토큰에서 조용히 멈추면 그 뒤의 개인정보를 놓치므로 오류(fail-closed).
+/// `lim.lenient`이면 읽은 앞부분만 쓰고, 못 읽은 사실을 `damaged`에 남겨 호출 쪽이 경고·처리를 결정한다.
+fn decode(bytes: &[u8], lim: &Limits, damaged: &mut Vec<String>) -> Result<Vec<Operation>, Error> {
+    let ops = match Content::decode_strict(bytes) {
+        Ok(c) => c.operations,
+        Err(e) if lim.lenient => {
+            let part: Vec<Operation> = Content::decode_iter(bytes)
+                .map_while(Result::ok)
+                .take(lim.max_ops.saturating_add(1))
+                .collect();
+            damaged.push(format!(
+                "콘텐츠 스트림 일부를 해석하지 못해 앞의 연산자 {}개만 읽었습니다({e})",
+                part.len()
+            ));
+            part
+        }
+        Err(e) => {
+            return Err(Error::Pdf(format!(
             "콘텐츠 스트림에 해석할 수 없는 부분이 있어 중단합니다(뒤쪽 내용을 놓칠 수 있음): {e}"
-        ))
-    })?;
-    if c.operations.len() > lim.max_ops {
+        )))
+        }
+    };
+    if ops.len() > lim.max_ops {
         return Err(Error::Limit("콘텐츠 연산자 수가 상한을 넘었습니다".into()));
     }
-    Ok(c.operations)
+    Ok(ops)
 }
 
 impl<'a> Interp<'a> {
@@ -445,10 +511,18 @@ impl<'a> Interp<'a> {
         let ops = match self.form_cache.get(&fid) {
             Some(o) => o.clone(),
             None => {
-                let bytes = s
-                    .decompressed_content_with_limit(self.lim.max_stream_bytes)
-                    .map_err(|e| Error::Pdf(format!("폼 XObject 압축 해제 실패: {e}")))?;
-                let o = Rc::new(decode(&bytes, self.lim)?);
+                let bytes = match decode_stream(s, self.lim.max_stream_bytes) {
+                    Ok(b) => b,
+                    Err(Error::Pdf(m)) if self.lim.lenient => {
+                        self.scan
+                            .damaged
+                            .push(format!("폼 XObject {} 해석 실패로 건너뜀: {m}", fid.0));
+                        return Ok(());
+                    }
+                    Err(Error::Pdf(m)) => return Err(Error::Pdf(format!("폼 XObject {m}"))),
+                    Err(e) => return Err(e),
+                };
+                let o = Rc::new(decode(&bytes, self.lim, &mut self.scan.damaged)?);
                 self.form_cache.insert(fid, o.clone());
                 o
             }
@@ -545,10 +619,9 @@ pub fn scan_form(doc: &Document, fid: ObjectId, lim: &Limits) -> Result<PageScan
     let Ok(Object::Stream(st)) = doc.get_object(fid) else {
         return Err(Error::Pdf("스트림이 아님".into()));
     };
-    let bytes = st
-        .decompressed_content_with_limit(lim.max_stream_bytes)
-        .map_err(|e| Error::Pdf(format!("압축 해제 실패: {e}")))?;
-    let ops = decode(&bytes, lim)?;
+    let bytes = decode_stream(st, lim.max_stream_bytes)?;
+    let mut damaged = Vec::new();
+    let ops = decode(&bytes, lim, &mut damaged)?;
     let fm: Vec<f64> = st
         .dict
         .get(b"Matrix")
@@ -577,6 +650,7 @@ pub fn scan_form(doc: &Document, fid: ObjectId, lim: &Limits) -> Result<PageScan
         active_forms: BTreeSet::from([fid]),
         ops_seen: 0,
     };
+    it.scan.damaged = damaged;
     it.run(StreamRef::Form(fid), &ops, res, ctm, 1)?;
     it.scan.forms.insert(fid, ops);
     if it.unmapped > 0 {

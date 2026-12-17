@@ -6,6 +6,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use tailredact_core::{Config, Kind};
 
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DamagedPages {
+    Image,
+    Keep,
+}
+
 #[derive(Args, Clone)]
 pub struct DetectArgs {
     /// 이 종류만 사용(쉼표 구분). 예: rrn,mobile,email
@@ -20,6 +26,12 @@ pub struct DetectArgs {
     /// 화이트리스트 파일(한 줄에 값 하나, # 주석). 일치하는 탐지는 건너뛴다.
     #[arg(long)]
     pub whitelist: Option<std::path::PathBuf>,
+    /// 손상된 PDF를 만나도 중단하지 않고 읽을 수 있는 부분만 처리한다(결과에 "놓쳤을 수 있음" 경고가 남는다).
+    #[arg(long)]
+    pub allow_damaged: bool,
+    /// `--allow-damaged`일 때 손상된 쪽 처리: image(이미지로 바꿈, 권장) 또는 keep(그대로 둠).
+    #[arg(long, value_enum, default_value_t = DamagedPages::Image)]
+    pub damaged_pages: DamagedPages,
     /// 비밀번호가 걸린 PDF의 비밀번호.
     #[arg(long)]
     pub password: Option<String>,
@@ -99,4 +111,25 @@ pub fn collect_pdfs(p: &Path) -> Result<Vec<std::path::PathBuf>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// 손상 허용 여부에 따른 한도(관대한 해석).
+pub fn limits(a: &DetectArgs) -> tailredact_pdf::Limits {
+    tailredact_pdf::Limits {
+        lenient: a.allow_damaged,
+        ..Default::default()
+    }
+}
+
+/// 엄격 해석 실패에 붙일 안내.
+pub fn damaged_hint(e: tailredact_pdf::Error) -> anyhow::Error {
+    let m = e.to_string();
+    if matches!(
+        e,
+        tailredact_pdf::Error::Pdf(_) | tailredact_pdf::Error::Damaged(_)
+    ) {
+        anyhow::anyhow!("{m}\n  → 손상된 PDF일 수 있습니다. 읽을 수 있는 부분만 처리하려면 --allow-damaged를 주세요(놓친 부분은 결과에 경고로 남습니다).")
+    } else {
+        anyhow::Error::new(e)
+    }
 }

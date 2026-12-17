@@ -197,3 +197,72 @@ fn bad_args_are_errors() {
     assert_eq!(o.status.code(), Some(2));
     assert!(s(&o).contains("알 수 없는 종류"));
 }
+
+#[test]
+fn rasterize_flag_removes_text_layer() {
+    let d = tmp("raster");
+    let f = d.join("a.pdf");
+    sample(&f);
+    let out = d.join("a.out.pdf");
+    let o = run(&[
+        "redact",
+        f.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--rasterize",
+        "--dpi",
+        "72",
+    ]);
+    assert!(o.status.success(), "{}", s(&o));
+    assert!(s(&o).contains("이미지로 바꾼 쪽 1"), "{}", s(&o));
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(!bytes.windows(5).any(|w| w == b"/Font"));
+    let o = run(&["scan", out.to_str().unwrap(), "--fail-if-found"]);
+    assert!(o.status.success(), "{}", s(&o));
+    // 기본(옵션 없음)은 텍스트 층 유지
+    let out2 = d.join("b.pdf");
+    assert!(
+        run(&["redact", f.to_str().unwrap(), "-o", out2.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(std::fs::read(&out2)
+        .unwrap()
+        .windows(5)
+        .any(|w| w == b"/Font"));
+}
+
+#[test]
+fn damaged_pdf_needs_allow_damaged_and_warns_about_missed_content() {
+    let d = tmp("damaged");
+    let f = d.join("bad.pdf");
+    let mut p = show_cid("F1", 12.0, 72.0, 700.0, "전화 010-1234-5678");
+    p += "(unterminated 900101-1234568 ";
+    std::fs::write(&f, make_pdf(&[p], &Opts::default())).unwrap();
+    let out = d.join("bad.out.pdf");
+    let o = run(&["redact", f.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(2), "{}", s(&o));
+    assert!(s(&o).contains("--allow-damaged"), "{}", s(&o));
+    assert!(!out.exists(), "거부했으면 결과 파일이 없어야 함");
+    let o = run(&[
+        "redact",
+        f.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--allow-damaged",
+    ]);
+    assert!(o.status.success(), "{}", s(&o));
+    assert!(s(&o).contains("놓쳤을 수 있"), "{}", s(&o));
+    assert!(out.exists());
+    // --strict면 경고 때문에 종료 코드 3
+    let out2 = d.join("bad2.pdf");
+    let o = run(&[
+        "redact",
+        f.to_str().unwrap(),
+        "-o",
+        out2.to_str().unwrap(),
+        "--allow-damaged",
+        "--strict",
+    ]);
+    assert_eq!(o.status.code(), Some(3), "{}", s(&o));
+}

@@ -1,10 +1,10 @@
-use crate::common::DetectArgs;
+use crate::common::{damaged_hint, limits, DetectArgs};
 use anyhow::{Context, Result};
 use clap::Args;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tailredact_core::mask_text;
-use tailredact_pdf::{load, scan_document, Limits};
+use tailredact_pdf::{load, scan_document};
 
 #[derive(Args)]
 pub struct ScanArgs {
@@ -27,12 +27,13 @@ pub fn run(a: ScanArgs) -> Result<ExitCode> {
     let det = crate::detector::build(&a.detect)?;
     let bytes =
         std::fs::read(&a.input).with_context(|| format!("읽을 수 없음: {}", a.input.display()))?;
-    let lim = Limits::default();
-    let doc = load(&bytes, a.detect.password.as_deref(), &lim)?;
+    let lim = limits(&a.detect);
+    let doc = load(&bytes, a.detect.password.as_deref(), &lim).map_err(damaged_hint)?;
     let mut rep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         scan_document(&doc, &det, &lim)
     }))
-    .map_err(|_| anyhow::anyhow!("내부 오류(패닉): 이 파일은 검사하지 못했습니다"))??;
+    .map_err(|_| anyhow::anyhow!("내부 오류(패닉): 이 파일은 검사하지 못했습니다"))?
+    .map_err(damaged_hint)?;
     if let Some(e) = det.take_error() {
         anyhow::bail!("NER 오류: {e}");
     }
@@ -51,6 +52,18 @@ pub fn run(a: ScanArgs) -> Result<ExitCode> {
             Some(p) => eprintln!("경고(쪽 {p}): {}", w.message),
             None => eprintln!("경고: {}", w.message),
         }
+    }
+    for d in &rep.damaged {
+        eprintln!(
+            "손상(쪽 {}): {}{} → 이 쪽의 개인정보를 놓쳤을 수 있습니다",
+            d.page.map_or("밖".into(), |p| p.to_string()),
+            if d.unreadable {
+                "쪽 전체를 읽지 못함: "
+            } else {
+                ""
+            },
+            d.message
+        );
     }
     Ok(if a.fail_if_found && !rep.findings.is_empty() {
         ExitCode::from(1)

@@ -123,3 +123,42 @@ fn page_limit_enforced() {
     };
     assert!(load(&make_pdf(&pages, &Opts::default()), None, &lim).is_err());
 }
+
+#[test]
+fn ascii_width_in_ucs2_font_follows_cid_not_code() {
+    // UniKS-UCS2-H에서 ASCII 'a'(0x61)는 CID 30이라 W(CID 1~95=500)에 속한다.
+    // 코드로 조회하면 폭이 어긋나(실제 렌더러는 CID로 조회) 상자가 앞 글자를 덮거나 뒤로 밀린다.
+    let page = show_cid("F1", 12.0, 72.0, 700.0, "전화 abc 010-1234-5678");
+    let rep = scan(&make_pdf(&[page], &Opts::default()));
+    let r = rep.findings[0].rects[0];
+    // 한글 2자 24 + 공백 6 + abc 18 + 공백 6 = 54 → x0 = 126
+    assert!(
+        (r.x0 - 126.0).abs() < 0.1 && (r.x1 - 204.0).abs() < 0.1,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn account_box_covers_only_the_number_not_the_bank_name() {
+    // 시연 파일의 결함: 계좌번호 상자가 앞 글자 "국민은행"의 "행"을 덮었다.
+    let page = show_cid(
+        "F1",
+        12.0,
+        72.0,
+        700.0,
+        "입금 계좌: 국민은행 123456-01-234567",
+    );
+    let rep = scan(&make_pdf(&[page], &Opts::default()));
+    let f = rep
+        .findings
+        .iter()
+        .find(|f| f.kind == Kind::Account)
+        .expect("계좌");
+    let r = f.rects[0];
+    // 입금 24 + 공백 6 + 계좌 24 + ':' 6 + 공백 6 → 국민은행은 [138,186], 공백 [186,192]
+    assert!(
+        r.x0 >= 186.0 - 0.1 && (r.x0 - 192.0).abs() < 0.1,
+        "행(174~186)을 덮으면 안 됨: {r:?}"
+    );
+    assert!((r.x1 - (192.0 + 16.0 * 6.0)).abs() < 0.1, "{r:?}");
+}

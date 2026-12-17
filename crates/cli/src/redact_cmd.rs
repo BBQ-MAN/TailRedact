@@ -1,13 +1,22 @@
-use crate::common::{collect_pdfs, DetectArgs};
+use crate::common::{collect_pdfs, damaged_hint, DamagedPages, DetectArgs};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tailredact_pdf::redact::{redact_pages, save, Plan};
-use tailredact_pdf::scrub::{scrub, ScrubOptions};
-use tailredact_pdf::{load, scan_document, Detector, Limits, Rect};
+use tailredact_pdf::job::{inspect, redact, DamagedPolicy, JobOptions, RasterMode, Selection};
+use tailredact_pdf::redact::Plan;
+use tailredact_pdf::scrub::ScrubOptions;
+use tailredact_pdf::{Detector, Limits, Rect};
+
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RasterArg {
+    /// 가린 부분이 있는 쪽만.
+    Findings,
+    /// 모든 쪽.
+    All,
+}
 
 #[derive(Args)]
 pub struct RedactArgs {
@@ -40,6 +49,12 @@ pub struct RedactArgs {
     /// 북마크·구조 트리 정리를 하지 않는다.
     #[arg(long)]
     pub keep_bookmarks: bool,
+    /// 가린 뒤 쪽을 이미지로 바꿔 글꼴·글자 층·이미지 속 내용까지 남기지 않는다(기본 끔). 값: findings(기본)·all.
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "findings")]
+    pub rasterize: Option<RasterArg>,
+    /// 이미지 변환 해상도(36~600, 기본 150).
+    #[arg(long, default_value_t = 150)]
+    pub dpi: u32,
     #[command(flatten)]
     pub detect: DetectArgs,
 }
@@ -74,69 +89,90 @@ fn process(
     output: &Path,
     warned: &std::cell::Cell<bool>,
 ) -> Result<usize> {
-    let lim = Limits::default();
     let bytes =
         std::fs::read(input).with_context(|| format!("읽을 수 없음: {}", input.display()))?;
-    let mut doc = load(&bytes, a.detect.password.as_deref(), &lim)?;
-    let plan = match &a.review {
-        Some(r) => read_review(r)?,
-        None => {
-            let rep = scan_document(&doc, det, &lim)?;
-            for w in &rep.warnings {
-                eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
-                warned.set(true);
-            }
-            let mut plan: Plan = BTreeMap::new();
-            for f in rep.findings {
-                plan.entry(f.page).or_default().extend(f.rects);
-            }
-            plan
-        }
+    let opts = JobOptions {
+        password: a.detect.password.clone(),
+        limits: Limits::default(),
+        scrub: ScrubOptions {
+            metadata: !a.keep_metadata,
+            attachments: !a.keep_attachments,
+            annotations: !a.keep_annotations,
+            bookmarks: !a.keep_bookmarks,
+            structure: !a.keep_bookmarks,
+        },
+        raster: match a.rasterize {
+            None => RasterMode::Off,
+            Some(RasterArg::Findings) => RasterMode::FindingPages,
+            Some(RasterArg::All) => RasterMode::AllPages,
+        },
+        dpi: a.dpi,
+        damaged: match (a.detect.allow_damaged, a.detect.damaged_pages) {
+            (false, _) => DamagedPolicy::Refuse,
+            (true, DamagedPages::Keep) => DamagedPolicy::Keep,
+            (true, DamagedPages::Image) => DamagedPolicy::Image,
+        },
     };
-    let rects: usize = plan.values().map(Vec::len).sum();
+    let sel = match &a.review {
+        Some(r) => Selection::Plan(read_review(r)?),
+        None => Selection::Auto,
+    };
     if a.dry_run {
+        let rep = inspect(&bytes, det, &opts).map_err(damaged_hint)?;
+        let rects: usize = match &sel {
+            Selection::Plan(p) => p.values().map(Vec::len).sum(),
+            Selection::Auto => rep.findings.iter().map(|f| f.rects.len()).sum(),
+        };
+        for w in &rep.warnings {
+            eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
+            warned.set(true);
+        }
+        if !rep.damaged.is_empty() {
+            warned.set(true);
+            eprintln!(
+                "손상: {}곳(--allow-damaged가 없으면 가리기는 중단됩니다)",
+                rep.damaged.len()
+            );
+        }
         println!("[모의] {}: 가릴 영역 {rects}곳", input.display());
         return Ok(0);
     }
-    let mut st = redact_pages(&mut doc, &plan, &lim)?;
-    if a.review.is_none() {
-        // 쪽에서 실행되지 않지만 파일에 남은 스트림(미사용 폼·주석 겉모양·트리 밖 쪽)도 훑어 지운다
-        let extra = tailredact_pdf::redact::redact_unreached(&mut doc, det, &lim)?;
-        st.glyphs_removed += extra.glyphs_removed;
-        st.rects_drawn += extra.rects_drawn;
-        st.warnings.extend(extra.warnings);
-    }
-    for w in &st.warnings {
+    let o = redact(&bytes, det, &opts, &sel, &BTreeSet::new()).map_err(damaged_hint)?;
+    for w in &o.warnings {
         eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
         warned.set(true);
     }
-    let opts = ScrubOptions {
-        metadata: !a.keep_metadata,
-        attachments: !a.keep_attachments,
-        annotations: !a.keep_annotations,
-        bookmarks: !a.keep_bookmarks,
-        structure: !a.keep_bookmarks,
-    };
-    let ss = scrub(&mut doc, det, &opts);
-    let out = save(&mut doc)?;
-
-    // 재검사: 결과 파일을 다시 열어 같은 감지기로 훑는다.
-    let doc2 = load(&out, None, &lim)?;
-    let residual = scan_document(&doc2, det, &lim)?.findings.len();
-
-    write_atomic(output, &out)?;
+    if !o.damaged.is_empty() {
+        let pages: Vec<String> = o
+            .possibly_missed()
+            .iter()
+            .map(|p| {
+                if *p == 0 {
+                    "쪽 밖".into()
+                } else {
+                    p.to_string()
+                }
+            })
+            .collect();
+        eprintln!(
+            "⚠ 손상된 부분이 있어 개인정보를 놓쳤을 수 있습니다(쪽: {}). 결과를 사람이 확인하세요.",
+            pages.join(", ")
+        );
+    }
+    write_atomic(output, &o.bytes)?;
     println!(
-        "{} → {}: 글자 {}개 삭제, 가림 상자 {}개, 정리(메타데이터 제거 {}, 첨부 {}, 주석·북마크 문자열 {}), 재검사 {}건",
+        "{} → {}: 글자 {}개 삭제, 가림 상자 {}개, 정리(메타데이터 제거 {}, 첨부 {}, 주석·북마크 문자열 {}), 이미지로 바꾼 쪽 {}, 재검사 {}건",
         input.display(),
         output.display(),
-        st.glyphs_removed,
-        st.rects_drawn,
-        ss.info_removed as usize + ss.metadata_keys_removed,
-        ss.attachments_removed,
-        ss.strings_masked,
-        residual
+        o.glyphs_removed,
+        o.rects_drawn,
+        o.scrub.info_removed as usize + o.scrub.metadata_keys_removed,
+        o.scrub.attachments_removed,
+        o.scrub.strings_masked,
+        o.rasterized.len(),
+        o.residual
     );
-    Ok(residual)
+    Ok(o.residual)
 }
 
 /// 임시 파일에 쓰고 이름을 바꿔 중간 상태 파일이 남지 않게 한다.

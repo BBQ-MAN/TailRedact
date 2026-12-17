@@ -212,6 +212,8 @@ pub struct Font {
     codespaces: Vec<(usize, u32, u32)>,
     /// KSC/UHC 계열 이름 CMap: 0x80 미만 1바이트, 이상 2바이트.
     mixed_uhc: bool,
+    /// 사전 정의 유니코드 CMap(Uni*-UCS2/UTF16, Adobe 한·중·일 컬렉션): ASCII 0x20~0x7E는 CID 1~95. `W`는 CID 기준이라 코드를 옮겨 조회한다.
+    ascii_cid_shift: bool,
     pub ascent: f64,
     pub descent: f64,
     /// 가로쓰기가 아닌 글꼴(미지원 경고용).
@@ -303,6 +305,7 @@ impl Font {
             cid_ranges: Vec::new(),
             codespaces: Vec::new(),
             mixed_uhc: false,
+            ascii_cid_shift: false,
             ascent: 0.8,
             descent: -0.2,
             vertical: false,
@@ -316,6 +319,7 @@ impl Font {
                     f.ucs2 = n.contains("UCS2") || n.contains("UTF16");
                     f.mixed_uhc = n.contains("UHC") || n.starts_with("KSC");
                     f.vertical = n.ends_with("-V");
+                    f.ascii_cid_shift = n.starts_with("Uni") && f.ucs2;
                 }
                 Ok(Object::Stream(s)) => {
                     if let Ok(b) = s.decompressed_content_with_limit(CAP) {
@@ -335,6 +339,18 @@ impl Font {
                 .map(|o| deref(doc, o))
                 .and_then(|o| o.as_dict().ok());
             if let Some(desc) = desc {
+                // 컬렉션이 Adobe 한·중·일이 아니면(임의 Ordering) CID를 알 수 없으므로 옮기지 않는다.
+                let ordering = desc
+                    .get(b"CIDSystemInfo")
+                    .ok()
+                    .map(|o| deref(doc, o))
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"Ordering").ok())
+                    .and_then(|o| o.as_str().ok());
+                f.ascii_cid_shift &= matches!(
+                    ordering,
+                    Some(b"Korea1" | b"Japan1" | b"GB1" | b"CNS1" | b"KR")
+                );
                 f.dw = desc.get(b"DW").ok().and_then(num).unwrap_or(1000.0);
                 if let Ok(w) = desc.get(b"W").map(|o| deref(doc, o)) {
                     if let Ok(arr) = w.as_array() {
@@ -500,6 +516,11 @@ impl Font {
     /// 글자 폭(1/1000 em).
     pub fn width(&self, code: u32) -> f64 {
         if self.two_byte {
+            let code = if self.ascii_cid_shift && (0x20..=0x7E).contains(&code) {
+                code - 31
+            } else {
+                code
+            };
             if let Some(w) = self.cid_w.get(&code) {
                 return *w;
             }

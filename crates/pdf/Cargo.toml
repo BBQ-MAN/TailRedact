@@ -7,7 +7,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# 쪽을 이미지로 바꾸는 순수 Rust 렌더러(hayro). 끄면 --rasterize·GUI의 이미지 변환을 쓸 수 없다.
+default = ["raster"]
+raster = ["dep:hayro"]
+
 [dependencies]
+hayro = { version = "0.10", optional = true }
 tailredact-core = { path = "../core" }
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 flate2 = "1"

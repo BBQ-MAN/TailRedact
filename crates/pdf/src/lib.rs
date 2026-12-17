@@ -4,6 +4,9 @@
 
 pub mod font;
 pub mod interp;
+pub mod job;
+#[cfg(feature = "raster")]
+pub mod raster;
 pub mod redact;
 pub mod scrub;
 pub mod testgen;
@@ -20,6 +23,8 @@ pub enum Error {
     Pdf(String),
     #[error("상한 초과: {0}")]
     Limit(String),
+    #[error("손상된 부분이 있습니다: {0}")]
+    Damaged(String),
     #[error("암호화된 PDF를 열 수 없습니다(비밀번호 확인): {0}")]
     Encrypted(String),
 }
@@ -33,6 +38,8 @@ pub struct Limits {
     pub max_ops: usize,
     pub max_glyphs: usize,
     pub max_form_depth: usize,
+    /// 손상된 스트림을 만나도 읽은 만큼으로 진행한다(결과에 `damaged`로 표시). 기본은 엄격(오류).
+    pub lenient: bool,
 }
 
 impl Default for Limits {
@@ -44,6 +51,7 @@ impl Default for Limits {
             max_ops: 1_000_000,
             max_glyphs: 1_000_000,
             max_form_depth: 8,
+            lenient: false,
         }
     }
 }
@@ -104,6 +112,16 @@ pub struct Warning {
     pub message: String,
 }
 
+/// 해석하지 못한 부분. 관대한 모드(`Limits::lenient`)에서만 생긴다.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Damage {
+    /// 쪽 번호(1부터). 쪽 밖(미사용 폼 등)이면 None.
+    pub page: Option<u32>,
+    /// true면 쪽을 통째로 읽지 못함, false면 일부 스트림만 못 읽음.
+    pub unreadable: bool,
+    pub message: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ScanReport {
     #[serde(default)]
@@ -111,6 +129,9 @@ pub struct ScanReport {
     pub findings: Vec<Finding>,
     #[serde(default)]
     pub warnings: Vec<Warning>,
+    /// 못 읽은 부분 목록. 비어 있지 않으면 그 쪽의 개인정보를 **놓쳤을 수 있다**.
+    #[serde(default)]
+    pub damaged: Vec<Damage>,
 }
 
 /// 쪽 하나의 해석 결과와 텍스트.
@@ -260,7 +281,12 @@ pub fn unreached_with(doc: &Document, visited: &std::collections::BTreeSet<Objec
 pub fn unreached(doc: &Document, lim: &Limits) -> Result<Unreached, Error> {
     let mut visited = std::collections::BTreeSet::new();
     for (_, pid) in doc.get_pages() {
-        visited.extend(interp::scan_page(doc, pid, lim)?.forms.into_keys());
+        match interp::scan_page(doc, pid, lim) {
+            Ok(sc) => visited.extend(sc.forms.into_keys()),
+            // 못 읽은 쪽이 쓰는 폼은 알 수 없으므로 전부 "쓰이지 않는 폼"으로 보고 따로 훑는다(과하게 훑는 쪽이 안전).
+            Err(Error::Pdf(_)) if lim.lenient => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(unreached_with(doc, &visited))
 }
@@ -278,21 +304,54 @@ pub fn scan_document(
     let mut id = 0;
     let mut visited = std::collections::BTreeSet::new();
     for (number, pid) in doc.get_pages() {
-        let info = analyze_page(doc, number, pid, lim)?;
+        let info = match analyze_page(doc, number, pid, lim) {
+            Ok(i) => i,
+            // 한도 초과는 손상이 아니라 자원 보호이므로 관대한 모드에서도 오류로 끝낸다.
+            Err(Error::Pdf(m)) if lim.lenient => {
+                rep.damaged.push(Damage {
+                    page: Some(number),
+                    unreadable: true,
+                    message: m,
+                });
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         visited.extend(info.scan.forms.keys().copied());
         rep.warnings.extend(page_warnings(&info));
+        rep.damaged.extend(info.scan.damaged.iter().map(|m| Damage {
+            page: Some(number),
+            unreadable: false,
+            message: m.clone(),
+        }));
         rep.findings.extend(findings_for(&info, det, &mut id));
     }
     let un = unreached_with(doc, &visited);
     for fid in un.forms {
-        let sc = interp::scan_form(doc, fid, lim)?;
-        let (t, v) = (text::build(&sc.glyphs), text::build_visual(&sc.glyphs));
-        rep.findings
-            .extend(findings_from(&sc.glyphs, [&t, &v], det, 0, &mut id));
+        match interp::scan_form(doc, fid, lim) {
+            Ok(sc) => {
+                let (t, v) = (text::build(&sc.glyphs), text::build_visual(&sc.glyphs));
+                rep.findings
+                    .extend(findings_from(&sc.glyphs, [&t, &v], det, 0, &mut id));
+            }
+            Err(Error::Pdf(m)) if lim.lenient => rep.damaged.push(Damage {
+                page: None,
+                unreadable: true,
+                message: format!("쪽에 쓰이지 않는 스트림 {}: {m}", fid.0),
+            }),
+            Err(e) => return Err(e),
+        }
     }
     for pid in un.pages {
-        let info = analyze_page(doc, 0, pid, lim)?;
-        rep.findings.extend(findings_for(&info, det, &mut id));
+        match analyze_page(doc, 0, pid, lim) {
+            Ok(info) => rep.findings.extend(findings_for(&info, det, &mut id)),
+            Err(Error::Pdf(m)) if lim.lenient => rep.damaged.push(Damage {
+                page: None,
+                unreadable: true,
+                message: format!("쪽 트리 밖의 쪽 {}: {m}", pid.0),
+            }),
+            Err(e) => return Err(e),
+        }
     }
     rep.warnings
         .dedup_by(|a, b| a.page == b.page && a.message == b.message);
