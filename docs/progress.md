@@ -13,3 +13,9 @@
 
 ## M5 사용성 — 완료(GUI 제외)
 - `--review` 검토 흐름, `--whitelist`, `--only/--disable`, `--min-confidence`, 폴더 일괄, `--dry-run`, `--password`.
+
+## M3 이름·주소·기관명(NER, 선택형) — 완료
+- 후보 조사(표: docs/models.md) → `atonlee/koelectra-ko-pii-ner` 채택, tract로 순수 Rust 추론, onnxruntime 일치 검증, `model download/list/path/verify`, `--ner`, `eval`.
+- 평가(134문장·번호류 116문장): docs/eval_result.txt. 이름·주소·기관명 경계일치 F1 규칙만 0.557 → 규칙+NER 0.927. 번호류는 규칙 0.986(NER 0.830).
+
+## M4 스캔 PDF — 경고만(완료) + OCR 후보 조사(docs/models.md)

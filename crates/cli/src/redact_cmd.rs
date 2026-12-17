@@ -132,7 +132,9 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(a: RedactArgs, det: &dyn Detector) -> Result<ExitCode> {
+pub fn run(a: RedactArgs) -> Result<ExitCode> {
+    let combined = crate::detector::build(&a.detect)?;
+    let det: &dyn Detector = &combined;
     let files = collect_pdfs(&a.input)?;
     if files.is_empty() {
         bail!("PDF 파일이 없습니다: {}", a.input.display());
@@ -171,6 +173,9 @@ pub fn run(a: RedactArgs, det: &dyn Detector) -> Result<ExitCode> {
                 failed += 1;
             }
         }
+    }
+    if let Some(e) = combined.take_error() {
+        bail!("NER 오류: {e} (결과를 신뢰하지 마세요)");
     }
     if batch {
         println!("처리 {}개 중 실패 {}개", files.len(), failed);

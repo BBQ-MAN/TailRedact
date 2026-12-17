@@ -24,12 +24,15 @@ pub struct ScanArgs {
 }
 
 pub fn run(a: ScanArgs) -> Result<ExitCode> {
-    let cfg = a.detect.config()?;
+    let det = crate::detector::build(&a.detect)?;
     let bytes =
         std::fs::read(&a.input).with_context(|| format!("읽을 수 없음: {}", a.input.display()))?;
     let lim = Limits::default();
     let doc = load(&bytes, a.detect.password.as_deref(), &lim)?;
-    let mut rep = scan_document(&doc, &cfg, &lim)?;
+    let mut rep = scan_document(&doc, &det, &lim)?;
+    if let Some(e) = det.take_error() {
+        anyhow::bail!("NER 오류: {e}");
+    }
     if !a.show {
         for f in &mut rep.findings {
             f.text = mask_text(&f.text);

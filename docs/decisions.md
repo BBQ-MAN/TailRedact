@@ -55,3 +55,25 @@
 
 ## D11. 폴더 일괄·안전장치 [잠정]
 - 폴더 입력은 하위 `.pdf` 전부(심볼릭 링크 따라가지 않음), 출력 폴더에 상대 경로를 보존. 이미 있는 출력은 `--force` 없이는 건너뛰고(실패로 계수), 입력과 같은 파일은 `--force`여도 거부. 임시 파일에 쓰고 이름을 바꿔 중간 파일을 남기지 않는다. 종료 코드: 0 정상, 1 `scan --fail-if-found`, 2 오류/실패, 3 재검사 잔존.
+
+## D12. NER 모델 선택 — atonlee/koelectra-ko-pii-ner [잠정]
+- 선택지·표: `docs/models.md`. 같은 14M급 두 후보를 같은 세트로 재서 고름(경계일치 F1 0.918 대 0.795).
+- 모델 파일은 저장소에 없고 `tailredact model download`(명시적, 고정 리비전, SHA256 검증)로만 받는다. 받은 위치: `~/.cache/tailredact/models/koelectra-ko-pii`(`TAILREDACT_MODEL_DIR`로 변경).
+- 라이선스 주의: 모델 카드는 Apache-2.0이나 학습 데이터가 CC-BY-4.0이라 **출처 표기**가 필요하다(README·`model list`에 표기). 사용자가 법무 확인을 원하면 이 항목이 보고서의 결정 대기 사항.
+- 되돌리는 법: `crates/ner/src/manifest.rs`의 `MODELS`에 다른 모델을 추가하고 `DEFAULT_MODEL`만 바꾸면 된다(라벨 대응은 `kind_for_label`).
+
+## D13. 추론 엔진 — 순수 Rust `tract` (ort 대신) [잠정]
+- 선택지: `ort`(ONNX Runtime 바인딩: 빌드 때 네이티브 바이너리를 내려받음) / `candle`(KoELECTRA 구조 직접 지원 없음) / `tract`(순수 Rust).
+- 채택: tract. 동적 라이브러리·빌드 중 다운로드가 없고, **공식 onnxruntime과 오프셋까지 동일**함을 기준 파일 45문장·37스팬으로 검증(`crates/ner/tests/golden.rs`, 기준 생성 `tools/make_golden_ner.py`).
+- 한계: int8 양자화 모델(`Cast` 연산)은 로드되지 않아 fp32(57MB)를 쓴다. 입력 길이를 32/64/128/256/512로 맞춰 계획을 캐시한다.
+
+## D14. NER은 기능 플래그, 기본은 규칙만 [잠정]
+- `cargo build --features ner`(CLI)로 포함하고 실행 때 `--ner`를 줘야 동작. 기본 빌드에는 tract·tokenizers·ureq가 없다. NER이 중간에 실패하면 조용히 규칙만으로 넘어가지 않고 오류로 끝낸다(개인정보를 놓치는 조용한 실패 방지).
+- NER은 **이름·주소·기관명만** 쓴다. 번호류는 규칙이 훨씬 정확했다(측정: 번호류 F1 규칙 0.986 / NER 0.830 / 합산 0.906).
+- 합치는 규칙: 겹치면 신뢰도 높은 쪽(`resolve_overlaps`). 이름·주소·기관명 기준으로는 NER만(0.932)이 합산(0.927)과 거의 같아, 규칙은 번호류와 NER이 못 잡는 라벨 기반 사례를 보강하는 역할이다.
+
+## D15. 생성형 소형 LLM은 기본 채택하지 않음 [잠정]
+- 이유와 한계(측정 안 함)는 `docs/models.md`. 오프셋 정확도·속도·메모리·재현성이 문제.
+
+## D16. 스캔 PDF(M4)는 경고만, OCR은 다음 단계 [잠정]
+- 글자 층이 없고 이미지만 있는 쪽은 경고를 낸다. OCR 후보와 다음 단계 제안은 `docs/models.md`.

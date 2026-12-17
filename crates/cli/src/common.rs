@@ -23,6 +23,15 @@ pub struct DetectArgs {
     /// 비밀번호가 걸린 PDF의 비밀번호.
     #[arg(long)]
     pub password: Option<String>,
+    /// NER 모델로 이름·주소·기관명도 찾는다(`--features ner` 빌드 + `model download` 필요).
+    #[arg(long)]
+    pub ner: bool,
+    /// NER 모델 폴더(기본: 내려받은 위치).
+    #[arg(long)]
+    pub model_dir: Option<std::path::PathBuf>,
+    /// NER 결과 중 이 점수 미만은 버린다.
+    #[arg(long, default_value_t = 0.7)]
+    pub ner_min_score: f32,
 }
 
 fn parse_kinds(v: &[String]) -> Result<BTreeSet<Kind>> {

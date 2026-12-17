@@ -8,7 +8,13 @@ description = "꼬리가림: PDF 개인정보 감지·삭제 도구"
 [lints]
 workspace = true
 
+[features]
+# 기본 빌드는 규칙만. `--features ner`로 NER(이름·주소·기관명)과 모델 내려받기를 포함한다.
+ner = ["dep:tailredact-ner", "dep:ureq"]
+
 [dependencies]
+tailredact-ner = { path = "../ner", optional = true }
+ureq = { version = "3", optional = true }
 tailredact-core = { path = "../core" }
 tailredact-pdf = { path = "../pdf" }
 clap = { version = "4", features = ["derive"] }
