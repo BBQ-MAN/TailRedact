@@ -3,8 +3,14 @@ name = "tailredact"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "꼬리가림: PDF 개인정보 감지·삭제 도구"
 
 [lints]
 workspace = true
 
 [dependencies]
+tailredact-core = { path = "../core" }
+tailredact-pdf = { path = "../pdf" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"

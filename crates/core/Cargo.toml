@@ -8,3 +8,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }

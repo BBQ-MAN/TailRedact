@@ -1,0 +1,62 @@
+//! 명령 공통 옵션과 설정 만들기.
+
+use anyhow::{bail, Context, Result};
+use clap::Args;
+use std::collections::BTreeSet;
+use std::path::Path;
+use tailredact_core::{Config, Kind};
+
+#[derive(Args, Clone)]
+pub struct DetectArgs {
+    /// 이 종류만 사용(쉼표 구분). 예: rrn,mobile,email
+    #[arg(long, value_delimiter = ',')]
+    pub only: Vec<String>,
+    /// 이 종류는 끈다(쉼표 구분).
+    #[arg(long, value_delimiter = ',')]
+    pub disable: Vec<String>,
+    /// 이 신뢰도 미만은 버린다(0~1).
+    #[arg(long, default_value_t = 0.5)]
+    pub min_confidence: f32,
+    /// 화이트리스트 파일(한 줄에 값 하나, # 주석). 일치하는 탐지는 건너뛴다.
+    #[arg(long)]
+    pub whitelist: Option<std::path::PathBuf>,
+    /// 비밀번호가 걸린 PDF의 비밀번호.
+    #[arg(long)]
+    pub password: Option<String>,
+}
+
+fn parse_kinds(v: &[String]) -> Result<BTreeSet<Kind>> {
+    v.iter()
+        .map(|s| s.trim().parse::<Kind>().map_err(anyhow::Error::msg))
+        .collect()
+}
+
+pub fn read_whitelist(p: &Path) -> Result<Vec<String>> {
+    let t = std::fs::read_to_string(p)
+        .with_context(|| format!("화이트리스트를 읽을 수 없음: {}", p.display()))?;
+    Ok(t.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect())
+}
+
+impl DetectArgs {
+    pub fn config(&self) -> Result<Config> {
+        let mut cfg = Config::default();
+        if !self.only.is_empty() {
+            cfg.enabled = parse_kinds(&self.only)?;
+        }
+        for k in parse_kinds(&self.disable)? {
+            cfg.enabled.remove(&k);
+        }
+        if !(0.0..=1.0).contains(&self.min_confidence) {
+            bail!("--min-confidence는 0~1 사이여야 합니다");
+        }
+        cfg.min_confidence = self.min_confidence;
+        if let Some(p) = &self.whitelist {
+            cfg.whitelist = read_whitelist(p)?;
+        }
+        Ok(cfg)
+    }
+}

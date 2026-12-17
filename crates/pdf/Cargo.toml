@@ -8,3 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+tailredact-core = { path = "../core" }
+lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
+flate2 = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
