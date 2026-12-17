@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>꼬리가림 검토 보고서 (2026-12-17)</title>
+<style>
+:root{--ink:#1d2433;--mute:#5b6577;--line:#dfe3ea;--bg:#f7f8fa;--ok:#157f4b;--warn:#b25e00;--bad:#b3261e;--acc:#2358d6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+main{max-width:880px;margin:0 auto;padding:32px 20px 80px}
+h1{font-size:28px;margin:0 0 6px} h2{font-size:21px;margin:44px 0 12px;padding-top:12px;border-top:2px solid var(--ink)} h3{font-size:17px;margin:22px 0 6px}
+.sub{color:var(--mute);margin:0 0 22px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:12px 0}
+.sum{border-left:6px solid var(--acc)}
+.pill{display:inline-block;border-radius:999px;padding:1px 10px;font-size:13px;font-weight:700;margin-right:6px}
+.ok{background:#e3f4ea;color:var(--ok)} .warn{background:#fff0dc;color:var(--warn)} .bad{background:#fde7e5;color:var(--bad)} .acc{background:#e4ecfd;color:var(--acc)}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:15px}
+th,td{padding:9px 11px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top} th{background:#eef1f6}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.dec td:first-child{width:34px;font-weight:700;color:var(--acc)} .dec td:nth-child(2){width:130px}
+.bar{display:flex;align-items:center;gap:10px;margin:6px 0} .lab{width:150px;font-size:14px;color:var(--mute)}
+.track{flex:1;background:#e8ebf1;border-radius:6px;height:16px;overflow:hidden} .track i{display:block;height:100%;background:#8fa8e8} .track i.hi{background:var(--acc)} .track i.lo{background:#c9ced9}
+.bar b{width:56px;text-align:right;font-variant-numeric:tabular-nums}
+code{background:#eef1f6;padding:1px 6px;border-radius:5px;font-size:14px} pre{background:#1d2433;color:#e8ecf5;padding:14px 16px;border-radius:10px;overflow:auto;font-size:13.5px;line-height:1.55}
+.note{color:var(--mute);font-size:14px} ul{padding-left:22px} li{margin:4px 0}
+</style></head><body><main>
+
+<h1>꼬리가림(TailRedact) 검토 보고서</h1>
+<p class="sub">2026-12-17 · 이름은 잠정입니다 · 전부 이 컴퓨터 안에서 만들고 확인했습니다(개인정보는 밖으로 나가지 않음)</p>
+
+<div class="card sum">
+<p><b>한 줄 요약.</b> PDF에서 한국 개인정보를 찾아 <b>글자째로 진짜 지우는</b> 프로그램이 완성되었습니다. 검은 상자만 덮는 가짜 가림이 아니고, 결과 파일을 다시 열어 "남은 게 없는지" 스스로 확인합니다.</p>
+<p>
+<span class="pill ok">완료</span> 규칙으로 찾기(주민번호·전화·카드 등 15종) · 진짜 지우기 · 메타데이터/첨부 정리 · 검토 파일 · 폴더 일괄<br>
+<span class="pill ok">완료</span> 이름·주소·기관명을 찾는 가벼운 모델(선택 기능) — 직접 재 보니 규칙만 쓸 때보다 확실히 좋아짐<br>
+<span class="pill warn">부분</span> 스캔(사진) PDF는 못 찾고 경고만 냅니다 · 이미지 속 글자는 지우지 못합니다<br>
+<span class="pill acc">테스트</span> 자동 테스트 79개 통과 · 린트·서식 검사 통과 · 독립 프로그램으로도 확인
+</p>
+</div>
+
+<h2>1. 먼저 결정해 주실 것</h2>
+<p>아래는 제가 <b>일단 이렇게 하기로 정하고 진행한</b> 것들입니다. 마음에 안 드는 것만 알려 주세요. 되돌리는 방법도 적어 두었습니다. (자세한 근거: <code>docs/decisions.md</code>)</p>
+<table class="dec">
+<tr><th>#</th><th>질문</th><th>제가 정한 것과 이유</th><th>바꾸려면</th></tr>
+<tr><td>1</td><td>프로그램 이름</td><td>"꼬리가림(tailredact)". 가칭입니다.</td><td>이름만 바꾸면 되고 기능에는 영향 없음</td></tr>
+<tr><td>2</td><td>지우는 방식 <span class="pill warn">중요</span></td><td><b>글자 정보를 파일에서 빼고 그 위에 검은 상자</b>를 얹습니다. 쪽 전체를 사진으로 바꾸는 방식보다 검색·복사가 되는 나머지 글자가 유지되고 가볍습니다. 대신 글꼴 파일 안의 글자 모양과 이미지 속 내용은 남습니다(5장).</td><td>더 엄격하게 "쪽 전체를 사진으로" 바꾸는 옵션을 추가(다음 단계)</td></tr>
+<tr><td>3</td><td>PDF를 읽는 방법</td><td>외부 프로그램(pdfium 등) 없이 순수 Rust로 직접 해석. 설치가 쉽고 글자 단위로 정확히 지울 수 있기 때문입니다. 표준 글꼴처럼 글자 폭 정보가 없는 PDF는 상자가 조금 어긋날 수 있습니다.</td><td>해석부만 pdfium으로 교체 가능(구조를 맞춰 둠)</td></tr>
+<tr><td>4</td><td>정리(메타데이터·첨부 등) 기본값</td><td>기본으로 <b>전부 켬</b>: 작성자 정보, 썸네일, 첨부 파일, 주석·양식 값·북마크 속 개인정보. 끄는 옵션 있음.</td><td><code>--keep-metadata</code> 등</td></tr>
+<tr><td>5</td><td>애매한 주민번호</td><td>2020년 10월 이후 발급 번호는 검증 숫자가 맞지 않을 수 있어, 날짜만 맞으면 "가능성 0.55"로 일단 가립니다(기본 하한 0.5). 오탐이 거슬리면 하한을 올리세요.</td><td><code>--min-confidence</code></td></tr>
+<tr><td>6</td><td>이름·주소 모델 <span class="pill warn">확인 필요</span></td><td><code>atonlee/koelectra-ko-pii-ner</code>(작은 한국어 모델 14M, 57MB). 후보 2개를 같은 문장으로 재서 더 좋은 쪽을 골랐습니다. 모델 설명서 라이선스는 Apache-2.0이나, <b>학습 데이터가 CC-BY-4.0이라 "출처 표기"가 필요</b>합니다(README에 표기함). 회사 배포 전이라면 한 번 확인해 주세요.</td><td>모델 목록 한 줄만 바꾸면 다른 모델로 교체</td></tr>
+<tr><td>7</td><td>모델 기능을 기본으로 켤까</td><td><b>기본은 꺼짐</b>(규칙만). 모델은 <code>--features ner</code>로 빌드하고 <code>--ner</code>를 줄 때만 동작. 모델 파일은 저장소에 없고 <code>tailredact model download</code>를 직접 실행할 때만 인터넷에서 받습니다.</td><td>기본 켜기는 설정 한 줄</td></tr>
+<tr><td>8</td><td>큰 언어모델(1~3B) 쓰기</td><td>채택하지 않았습니다. "어디에 있는지" 위치를 못 알려 주고, 느리고, 같은 입력에 같은 답을 보장하지 못합니다. (<b>직접 돌려 보지는 않았고</b> 구조적 이유로 판단)</td><td>감지기 접점이 있어 나중에 꽂을 수 있음</td></tr>
+<tr><td>9</td><td>스캔(사진) PDF</td><td>글자가 없어 찾을 수 없으므로 <b>경고만</b> 냅니다. OCR 후보(Tesseract·RapidOCR 등, 모두 Apache-2.0)는 조사만 해 두었습니다.</td><td>다음 단계 과제</td></tr>
+<tr><td>10</td><td>화면(GUI)</td><td>이번 범위 밖. 대신 "목록 파일을 사람이 고쳐서 다시 넣는" 방식으로 검토합니다.</td><td>다음 단계 과제</td></tr>
+<tr><td>11</td><td>손상된 PDF를 받아 줄까 <span class="pill warn">중요</span></td><td><b>엄격하게 거부</b>합니다. 읽을 수 없는 조각이 있으면 뒤쪽을 놓칠 수 있어서, 말없이 넘어가느니 "처리 못 함"으로 알립니다. 일부 약간 깨진 PDF는 거부될 수 있습니다.</td><td><code>interp.rs</code>의 <code>decode()</code> 한 줄(대신 놓칠 위험이 돌아옴)</td></tr>
+<tr><td>12</td><td>이 프로그램의 라이선스</td><td>MIT로 잠정. 쓰는 외부 부품 265개는 전부 퍼미시브(GPL/AGPL 없음, 점검 스크립트 포함).</td><td><code>LICENSE</code>와 <code>Cargo.toml</code></td></tr>
+</table>
+
+<h2>2. 쓰는 법 (30초)</h2>
+<pre>tailredact scan 서류.pdf                       # 무엇이 어디 있는지 보고(내용은 별표로 가려 표시)
+tailredact redact 서류.pdf -o 서류.가림.pdf     # 진짜 지우기 + 정리 + 재검사
+tailredact scan 서류.pdf --json &gt; 검토.json     # 목록을 사람이 고치고
+tailredact redact 서류.pdf -o 결과.pdf --review 검토.json   # 고친 목록대로 지우기
+tailredact redact 폴더 -o 출력폴더               # 폴더째 한꺼번에</pre>
+
+<h2>3. 정말 지워졌나 — 확인한 방법</h2>
+<ul>
+<li><b>자동 테스트</b>: 결과 PDF의 <b>파일 원본 바이트</b>, 압축을 푼 <b>모든 내용</b>, <b>글자 추출</b> 세 곳 어디에도 원문이 없는지 확인합니다(글자가 16진수나 UTF-16으로 숨어 있어도 찾음). 확인 장치가 제대로 잡아내는지 보려고 "안 지운 파일은 유출로 판정되는지" 대조 시험도 넣었습니다.</li>
+<li><b>까다로운 경우</b>: 줄바꿈으로 쪼개진 번호, 같은 글자를 두 번 겹쳐 그린 경우, 눈에 안 보이는 글자층, 양식 안에 든 글자, 글자 설명문(접근성용), 파일에 이어 붙여 저장된 옛 버전까지 시험합니다.</li>
+<li><b>다른 프로그램으로 교차 확인</b>: 별도 PDF 도서관(pypdf)으로 읽어도 값이 비어 있고, 화면으로 그려(macOS) 눈으로 봐도 상자가 값 위치에 정확히 놓였습니다.</li>
+<li>삭제 직후 <b>프로그램이 스스로 다시 열어 재검사</b>하고, 하나라도 남으면 실패로 끝냅니다(종료 코드 3).</li>
+</ul>
+
+<h2>4. 얼마나 잘 찾나 (직접 만든 가짜 문장으로 측정)</h2>
+<h3>이름·주소·기관명 — 134문장 (정답 109개)</h3>
+<div class="card">
+<div class="bar"><span class="lab">규칙만</span><span class="track"><i class="lo" style="width:55.7%"></i></span><b>0.557</b></div>
+<div class="bar"><span class="lab">모델 + 규칙</span><span class="track"><i class="hi" style="width:92.7%"></i></span><b>0.927</b></div>
+<p class="note">숫자는 F1(찾은 것의 정확도와 빠짐없이 찾은 비율을 합친 점수, 1이 만점). 경계가 정확히 맞아야 정답으로 센 기준입니다. 일부만 겹쳐도 정답으로 세면 0.61 → 0.98.</p>
+<table><tr><th></th><th>이름</th><th>주소</th><th>기관명</th></tr>
+<tr><td>규칙만 (맞는 비율 / 빠짐없는 비율)</td><td class="n">0.94 / 0.29</td><td class="n">0.88 / 0.85</td><td class="n">1.00 / 0.00</td></tr>
+<tr><td>모델 + 규칙</td><td class="n">0.98 / 1.00</td><td class="n">0.94 / 0.97</td><td class="n">0.75 / 0.75</td></tr></table>
+<p>쉽게 말해 "<b>성명: 홍길동</b>"처럼 단서가 있는 이름만 잡던 규칙이, 모델을 더하자 단서 없는 이름("어제 김태양과 점심을…")도 거의 다 잡게 됐습니다.</p>
+</div>
+<h3>번호류(주민번호·전화·카드 등) — 116문장 (정답 72개)</h3>
+<div class="card">
+<div class="bar"><span class="lab">규칙만</span><span class="track"><i class="hi" style="width:98.6%"></i></span><b>0.986</b></div>
+<div class="bar"><span class="lab">모델만</span><span class="track"><i class="lo" style="width:83.0%"></i></span><b>0.830</b></div>
+<div class="bar"><span class="lab">모델 + 규칙</span><span class="track"><i class="" style="width:90.6%"></i></span><b>0.906</b></div>
+<p>번호는 <b>검산 숫자를 계산하는 규칙이 더 정확</b>합니다. 모델은 오히려 오탐이 늘어서, 모델은 이름·주소·기관명에만 쓰도록 했습니다. 규칙의 실수는 "버전 94.6.8.101"을 IP로, 우연히 검산이 맞은 16자리 일련번호를 카드로 본 2건뿐이었습니다.</p>
+</div>
+<p class="note"><b>읽을 때 주의:</b> 평가 문장은 제가 직접 썼고 작습니다. 모델 기준점(0.7)과 "이름 뒤 조사 떼기"도 <b>같은 문장을 보고 정했기 때문에</b> 실제 문서에서는 이보다 낮게 나올 수 있습니다. 숫자 자체보다 "규칙 대 모델의 차이"로 봐 주세요. 실제 문서 비슷한 평가 세트를 더 만들면 정확해집니다.</p>
+<p>속도·크기: 한 쪽 검사 0.13초(모델 포함), 메모리 약 210MB, 모델 파일 57MB.</p>
+
+<h2>5. 믿으면 안 되는 부분 (알려진 한계)</h2>
+<table>
+<tr><th>한계</th><th>의미</th></tr>
+<tr><td>이미지 속 내용 <span class="pill bad">중요</span></td><td>그림·사진에 들어 있는 글자나 픽셀은 지우지 못하고 상자로 덮기만 합니다. (그림 위에 겹쳐 올린 <i>글자</i>는 지워집니다.)</td></tr>
+<tr><td>손상·악의적 PDF</td><td>해석 불가 조각이 있으면 오류로 중단(일부 파일 거부됨). 악의적 입력은 메모리를 최대 약 0.9GB까지 쓸 수 있습니다.</td></tr>
+<tr><td>서명·특수 글꼴</td><td>서명 필드 안의 서명자 정보, Type3 글꼴·투명도 그룹 안의 글자는 처리하지 못합니다.</td></tr>
+<tr><td>스캔 PDF <span class="pill bad">중요</span></td><td>글자 층이 없으면 개인정보를 찾지 못합니다. 경고를 내지만 가려지지 않습니다.</td></tr>
+<tr><td>글꼴 파일</td><td>PDF에 포함된 글꼴 안에는 글자 모양이 남습니다. 본문은 아니지만 극단적 위협에서는 쪽 전체를 사진으로 바꿔야 합니다.</td></tr>
+<tr><td>공유되는 조각</td><td>같은 조각(폼)을 여러 곳에서 쓰는 PDF는 같은 글자가 다른 곳에서도 지워질 수 있습니다(많이 지우는 쪽으로 틀리고 경고를 냅니다).</td></tr>
+<tr><td>글자 폭 정보 없는 글꼴</td><td>상자가 살짝 어긋날 수 있습니다. 세로쓰기는 경고만.</td></tr>
+<tr><td>단서 없는 이름·주소</td><td>규칙만으로는 못 찾습니다 → 모델 사용. 모델도 완벽하지 않으므로 중요한 문서는 검토 파일로 사람이 확인하세요.</td></tr>
+<tr><td>암호 걸린 PDF</td><td>비밀번호를 주면 열 수 있지만 결과 파일은 암호가 풀립니다.</td></tr>
+</table>
+
+<h2>6. 독립 점검 결과</h2>
+<div class="card">
+<p>제가 만든 코드를 <b>제가 아닌 별도 점검 담당(하위 AI 에이전트, 읽기 전용)</b>이 공격자 입장에서 따로 뜯어보게 했습니다. 15건이 나왔고, 직접 재현한 것도 많았습니다. 가장 심각했던 것은 <b>"경고 없이 '재검사 0건'으로 끝나는데 실제로는 개인정보가 남는"</b> 경우들이었습니다.</p>
+<table>
+<tr><th>발견된 문제 (쉬운 말)</th><th>조치</th></tr>
+<tr><td>PDF 안에 읽을 수 없는 조각이 있으면 <b>그 뒤쪽 내용을 말없이 버림</b> → 뒤쪽 전화번호를 못 찾고도 "문제 없음"</td><td>이제 <b>오류로 중단</b>합니다(조용히 넘어가지 않음)</td></tr>
+<tr><td>조각이 10단계 넘게 겹겹이 들어 있으면 말없이 건너뜀</td><td>오류로 중단</td></tr>
+<tr><td>화면에는 안 나오지만 파일에 남은 글자(안 쓰이는 조각, 도장 주석의 겉모양, 쪽 목록에서 빠진 옛 쪽)가 안 지워짐</td><td>이런 곳도 따로 찾아 같은 방식으로 지움(시험으로 확인)</td></tr>
+<tr><td>주석·링크 안의 정보가 "간접 참조"로 들어 있으면 놓침 / 접근성 설명문(ActualText)이 속성 표에 숨어 있으면 남음</td><td>참조를 따라가 마스킹, 문서 전체를 재귀로 훑어 처리</td></tr>
+<tr><td>직접 고친 목록의 사각형이 뒤집혀 있으면 0글자 지우고도 통과</td><td>좌표 보정 + "지울 글자가 없는 영역" 경고 + <code>--strict</code> 옵션</td></tr>
+<tr><td>특이한 글꼴 이름 한 개로 <b>프로그램이 죽고</b> 폴더 일괄 처리가 통째로 멈춤</td><td>고침 + 파일마다 격리(그 파일만 실패 처리)</td></tr>
+<tr><td>작은 파일이 메모리를 3GB까지 쓰게 만드는 "폭탄" 입력</td><td>상한을 낮추고 캐시 추가: 같은 폭탄이 0.9GB에서 오류로 끝남(측정). <b>완전히 막지는 못함</b></td></tr>
+<tr><td>글자를 일부러 뒤섞인 순서·자릿수 칸마다 한 글자씩·옆으로 눕혀 그리면 번호를 못 찾음</td><td>눈에 보이는 읽기 순서로도 찾고 회전 글자를 지원(시험 추가)</td></tr>
+<tr><td>한글+영문 섞인 특수 인코딩에서 글자 경계 오류</td><td>글자 코드 길이 분리 개선. 일부 글꼴 폭 오차는 <b>남아 있음</b></td></tr>
+</table>
+<p class="note">각 조치마다 재현 시험(총 12개)을 추가했습니다. 점검 담당이 <b>직접 확인하지 못했다고 밝힌 것</b>: 서명 필드 안의 서명자 정보, 일부 특수 글꼴 안의 글자(Type3), 투명도 그룹 안의 글자. 이는 한계로 남깁니다. 또 이 점검은 제 코드를 한 번 훑은 것이라 "안전 인증"이 아닙니다 — 정말 민감한 문서에는 사람이 결과를 열어 확인하세요.</p>
+</div>
+
+
+<h2>7. 다음 단계 제안</h2>
+<ol>
+<li>이미지 속 픽셀 지우기(그림 위 영역을 검게 칠한 새 이미지로 교체) — 가장 큰 구멍입니다.</li>
+<li>스캔 PDF용 OCR(후보: RapidOCR 한국어 모델을 같은 순수 Rust 추론으로) — 인식한 글자를 같은 감지·삭제 경로에 태움.</li>
+<li>"쪽 전체를 사진으로 바꾸기" 엄격 모드 옵션.</li>
+<li>실제 문서와 비슷한 평가 문장 확대(표, 영수증, 계약서 모양)와 모델 기준점 재조정.</li>
+<li>화면(GUI) 미리보기 — 쪽을 그려야 해서 PDF 그리기 부품 도입과 함께.</li>
+</ol>
+
+<h2>부록</h2>
+<table>
+<tr><th>자동 테스트</th><td>79개 통과(모델 포함 빌드). 검사 전체: <code>./verify.sh</code></td></tr>
+<tr><th>다시 해 보기</th><td><code>tools/demo.sh</code>(샘플 생성→찾기→지우기→재검사→대조), <code>tailredact eval eval/ko_ner_eval.txt --ids-file eval/ko_ids_eval.txt --ner</code></td></tr>
+<tr><th>문서</th><td><code>README.md</code> · <code>docs/decisions.md</code>(결정 19건) · <code>docs/models.md</code>(모델·OCR 조사) · <code>docs/progress.md</code> · <code>docs/eval_result.txt</code></td></tr>
+<tr><th>저장소 커밋</th><td><pre style="margin:0">fa5246c 서식 정리(rustfmt)
+707749d 보안 점검 15건 반영: 엄격 해석·도달 불가 스트림 삭제·간접 참조 정리·상한 강화·읽기 순서/회전 대응과 회귀 시험
+7d25ae8 문서: README(쓰는 법·감지 종류·한계·측정 기반 답), 시연 스크립트, 라이선스 점검, 결정 D17·D18
+b9478fa M3·M4: NER(KoELECTRA PII, tract) 선택 연결, 모델 내려받기, 평가 도구와 결과, OCR 후보 조사
+a1a0bd5 M2·M5: 글자 제거 방식 redact, 메타데이터·첨부·주석 정리, 검토 파일·화이트리스트·폴더 일괄
+c22bdb1 M1: 규칙 기반 개인정보 감지와 텍스트 PDF 스캔(scan) 추가
+b503f61 기준 커밋: 워크스페이스 뼈대와 검증 스크립트</pre></td></tr>
+</table>
+<p class="note">로컬 커밋만 했고 원격 저장소는 만들지 않았으며 푸시하지 않았습니다.</p>
+</main></body></html>
