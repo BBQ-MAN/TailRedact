@@ -19,6 +19,9 @@ pub struct RedactArgs {
     /// 검토 파일(JSON): 자동 감지 대신 이 파일의 사각형만 가린다. `scan --json` 결과를 고쳐 쓴다.
     #[arg(long)]
     pub review: Option<PathBuf>,
+    /// 경고가 하나라도 있으면 종료 코드 3(글자 못 읽은 쪽, 지울 글자 없는 사각형 등을 놓치지 않으려면 권장).
+    #[arg(long)]
+    pub strict: bool,
     /// 이미 있는 출력 파일을 덮어쓴다.
     #[arg(long)]
     pub force: bool,
@@ -64,7 +67,13 @@ fn read_review(p: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
-fn process(a: &RedactArgs, det: &dyn Detector, input: &Path, output: &Path) -> Result<usize> {
+fn process(
+    a: &RedactArgs,
+    det: &dyn Detector,
+    input: &Path,
+    output: &Path,
+    warned: &std::cell::Cell<bool>,
+) -> Result<usize> {
     let lim = Limits::default();
     let bytes =
         std::fs::read(input).with_context(|| format!("읽을 수 없음: {}", input.display()))?;
@@ -75,6 +84,7 @@ fn process(a: &RedactArgs, det: &dyn Detector, input: &Path, output: &Path) -> R
             let rep = scan_document(&doc, det, &lim)?;
             for w in &rep.warnings {
                 eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
+                warned.set(true);
             }
             let mut plan: Plan = BTreeMap::new();
             for f in rep.findings {
@@ -88,9 +98,17 @@ fn process(a: &RedactArgs, det: &dyn Detector, input: &Path, output: &Path) -> R
         println!("[모의] {}: 가릴 영역 {rects}곳", input.display());
         return Ok(0);
     }
-    let st = redact_pages(&mut doc, &plan, &lim)?;
+    let mut st = redact_pages(&mut doc, &plan, &lim)?;
+    if a.review.is_none() {
+        // 쪽에서 실행되지 않지만 파일에 남은 스트림(미사용 폼·주석 겉모양·트리 밖 쪽)도 훑어 지운다
+        let extra = tailredact_pdf::redact::redact_unreached(&mut doc, det, &lim)?;
+        st.glyphs_removed += extra.glyphs_removed;
+        st.rects_drawn += extra.rects_drawn;
+        st.warnings.extend(extra.warnings);
+    }
     for w in &st.warnings {
         eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
+        warned.set(true);
     }
     let opts = ScrubOptions {
         metadata: !a.keep_metadata,
@@ -145,6 +163,7 @@ pub fn run(a: RedactArgs) -> Result<ExitCode> {
     }
     let mut failed = 0;
     let mut residual = 0;
+    let warned = std::cell::Cell::new(false);
     for f in &files {
         let out = if batch {
             a.output.join(f.strip_prefix(&a.input).unwrap_or(f))
@@ -166,7 +185,16 @@ pub fn run(a: RedactArgs) -> Result<ExitCode> {
                 continue;
             }
         }
-        match process(&a, det, f, &out) {
+        // 파서가 적대적 입력에서 패닉해도 다른 파일 처리는 계속한다(그 파일은 실패로 계수)
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process(&a, det, f, &out, &warned)
+        }))
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "내부 오류(패닉): 이 파일은 처리하지 못했습니다"
+            ))
+        });
+        match r {
             Ok(r) => residual += r,
             Err(e) => {
                 eprintln!("실패 {}: {e:#}", f.display());
@@ -180,10 +208,16 @@ pub fn run(a: RedactArgs) -> Result<ExitCode> {
     if batch {
         println!("처리 {}개 중 실패 {}개", files.len(), failed);
     }
+    if residual > 0 && a.review.is_some() {
+        eprintln!("참고: 재검사에서 {residual}건이 남았습니다(검토 파일에서 제외한 항목이 아니라면 확인하세요).");
+    }
     Ok(if failed > 0 {
         ExitCode::from(2)
     } else if residual > 0 && a.review.is_none() {
         eprintln!("재검사에서 {residual}건이 남았습니다. 결과를 신뢰하지 마세요.");
+        ExitCode::from(3)
+    } else if a.strict && warned.get() {
+        eprintln!("--strict: 경고가 있어 종료 코드 3");
         ExitCode::from(3)
     } else {
         ExitCode::SUCCESS

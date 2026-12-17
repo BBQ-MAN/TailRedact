@@ -19,3 +19,6 @@
 - 평가(134문장·번호류 116문장): docs/eval_result.txt. 이름·주소·기관명 경계일치 F1 규칙만 0.557 → 규칙+NER 0.927. 번호류는 규칙 0.986(NER 0.830).
 
 ## M4 스캔 PDF — 경고만(완료) + OCR 후보 조사(docs/models.md)
+
+## 독립 보안 점검 및 조치 — 완료
+- 하위 에이전트(sonnet, 읽기 전용) 점검 15건 → 결정 D19의 표대로 조치, 회귀 시험 추가(`crates/pdf/tests/hardening.rs` 9개 + font 단위 3개).

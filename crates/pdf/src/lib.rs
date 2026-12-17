@@ -31,6 +31,7 @@ pub struct Limits {
     pub max_pages: usize,
     pub max_stream_bytes: usize,
     pub max_ops: usize,
+    pub max_glyphs: usize,
     pub max_form_depth: usize,
 }
 
@@ -39,8 +40,9 @@ impl Default for Limits {
         Limits {
             max_file_bytes: 200 << 20,
             max_pages: 2000,
-            max_stream_bytes: 64 << 20,
-            max_ops: 5_000_000,
+            max_stream_bytes: 32 << 20,
+            max_ops: 1_000_000,
+            max_glyphs: 1_000_000,
             max_form_depth: 8,
         }
     }
@@ -117,6 +119,8 @@ pub struct PageInfo {
     pub id: ObjectId,
     pub scan: interp::PageScan,
     pub text: text::PageText,
+    /// 읽기 순서로 정렬한 보조 텍스트(스트림 순서가 뒤섞인 번호 대응).
+    pub visual: text::PageText,
 }
 
 pub fn analyze_page(
@@ -127,40 +131,64 @@ pub fn analyze_page(
 ) -> Result<PageInfo, Error> {
     let scan = interp::scan_page(doc, id, lim)?;
     let text = text::build(&scan.glyphs);
+    let visual = text::build_visual(&scan.glyphs);
     Ok(PageInfo {
         number,
         id,
         scan,
         text,
+        visual,
     })
 }
 
-/// 쪽 하나에서 감지 결과를 사각형으로 바꾼다.
-pub fn findings_for(info: &PageInfo, det: &dyn Detector, next_id: &mut usize) -> Vec<Finding> {
-    let chars: Vec<char> = info.text.text.chars().collect();
-    det.detect(&info.text.text)
-        .into_iter()
-        .filter(|m| m.end <= chars.len())
-        .map(|m| {
-            let mut idxs: Vec<usize> = info.text.map[m.start..m.end]
-                .iter()
-                .flatten()
-                .copied()
-                .collect();
+/// 두 가지 텍스트(스트림 순서·읽기 순서)에서 감지해 글자 집합이 겹치지 않게 합친다.
+fn findings_from(
+    glyphs: &[interp::Glyph],
+    texts: [&text::PageText; 2],
+    det: &dyn Detector,
+    page: u32,
+    next_id: &mut usize,
+) -> Vec<Finding> {
+    let mut taken: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for t in texts {
+        let n = t.map.len();
+        let mut batch = Vec::new();
+        for m in det.detect(&t.text).into_iter().filter(|m| m.end <= n) {
+            let mut idxs: Vec<usize> = t.map[m.start..m.end].iter().flatten().copied().collect();
             idxs.dedup();
-            let rects = text::rects_for(&info.scan.glyphs, &idxs);
+            if idxs.is_empty() || idxs.iter().any(|i| taken.contains(i)) {
+                continue;
+            }
+            batch.push((idxs, m));
+        }
+        for (idxs, m) in batch {
+            taken.extend(idxs.iter().copied());
+            let rects = text::rects_for(glyphs, &idxs);
             *next_id += 1;
-            Finding {
+            out.push(Finding {
                 id: *next_id - 1,
-                page: info.number,
+                page,
                 kind: m.kind,
                 confidence: m.confidence,
                 text: m.text,
                 rects,
-            }
-        })
-        .filter(|f| !f.rects.is_empty())
-        .collect()
+            });
+        }
+    }
+    out.retain(|f| !f.rects.is_empty());
+    out
+}
+
+/// 쪽 하나에서 감지 결과를 사각형으로 바꾼다.
+pub fn findings_for(info: &PageInfo, det: &dyn Detector, next_id: &mut usize) -> Vec<Finding> {
+    findings_from(
+        &info.scan.glyphs,
+        [&info.text, &info.visual],
+        det,
+        info.number,
+        next_id,
+    )
 }
 
 /// 쪽별 경고(글자 층 없음 등).
@@ -183,7 +211,61 @@ pub fn page_warnings(info: &PageInfo) -> Vec<Warning> {
     w
 }
 
-/// 문서 전체 감지.
+/// 쪽 트리에서 실행되지 않는데 파일에 남아 있는 글자 담는 스트림들.
+#[derive(Debug, Default)]
+pub struct Unreached {
+    /// `Do`로 불리지 않는 폼 XObject·타일링 패턴·주석 겉모양(AP) 스트림.
+    pub forms: Vec<ObjectId>,
+    /// 쪽 트리 밖에 있는 쪽 객체(예: 북마크가 가리키는 옛 쪽).
+    pub pages: Vec<ObjectId>,
+}
+
+/// 쪽 트리의 쪽들이 실제로 쓰는 폼을 모아 두고, 나머지 글자 담는 객체를 찾는다.
+pub fn unreached_with(doc: &Document, visited: &std::collections::BTreeSet<ObjectId>) -> Unreached {
+    use lopdf::Object;
+    let in_tree: std::collections::BTreeSet<ObjectId> = doc.get_pages().into_values().collect();
+    let mut u = Unreached::default();
+    for (&id, o) in &doc.objects {
+        let name = |d: &lopdf::Dictionary, k: &[u8]| {
+            d.get(k)
+                .ok()
+                .and_then(|x| x.as_name().ok())
+                .map(<[u8]>::to_vec)
+        };
+        match o {
+            Object::Stream(st) => {
+                let is_form = name(&st.dict, b"Subtype").as_deref() == Some(b"Form");
+                let is_pat = st
+                    .dict
+                    .get(b"PatternType")
+                    .ok()
+                    .and_then(|x| x.as_i64().ok())
+                    == Some(1);
+                if (is_form || is_pat) && !visited.contains(&id) {
+                    u.forms.push(id);
+                }
+            }
+            Object::Dictionary(d)
+                if name(d, b"Type").as_deref() == Some(b"Page") && !in_tree.contains(&id) =>
+            {
+                u.pages.push(id);
+            }
+            _ => {}
+        }
+    }
+    u
+}
+
+/// 쪽 트리 전체를 해석해 쓰이는 폼을 모은 뒤 도달 불가 객체를 찾는다.
+pub fn unreached(doc: &Document, lim: &Limits) -> Result<Unreached, Error> {
+    let mut visited = std::collections::BTreeSet::new();
+    for (_, pid) in doc.get_pages() {
+        visited.extend(interp::scan_page(doc, pid, lim)?.forms.into_keys());
+    }
+    Ok(unreached_with(doc, &visited))
+}
+
+/// 문서 전체 감지. 쪽 트리 밖에서 도달 불가한 스트림의 탐지는 `page: 0`으로 보고한다.
 pub fn scan_document(
     doc: &Document,
     det: &dyn Detector,
@@ -194,9 +276,22 @@ pub fn scan_document(
         ..Default::default()
     };
     let mut id = 0;
+    let mut visited = std::collections::BTreeSet::new();
     for (number, pid) in doc.get_pages() {
         let info = analyze_page(doc, number, pid, lim)?;
+        visited.extend(info.scan.forms.keys().copied());
         rep.warnings.extend(page_warnings(&info));
+        rep.findings.extend(findings_for(&info, det, &mut id));
+    }
+    let un = unreached_with(doc, &visited);
+    for fid in un.forms {
+        let sc = interp::scan_form(doc, fid, lim)?;
+        let (t, v) = (text::build(&sc.glyphs), text::build_visual(&sc.glyphs));
+        rep.findings
+            .extend(findings_from(&sc.glyphs, [&t, &v], det, 0, &mut id));
+    }
+    for pid in un.pages {
+        let info = analyze_page(doc, 0, pid, lim)?;
         rep.findings.extend(findings_for(&info, det, &mut id));
     }
     rep.warnings

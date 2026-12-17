@@ -153,6 +153,12 @@ pub struct Opts {
     pub image_cm: Option<String>,
     /// 폼 XObject(Fm1)의 콘텐츠. 첫 쪽이 `Do` 한다.
     pub form: Option<String>,
+    /// `Do` 되지 않고 리소스에만 있는 폼(Fm2)의 콘텐츠.
+    pub unused_form: Option<String>,
+    /// 도장(Stamp) 주석 겉모양(AP) 스트림의 콘텐츠.
+    pub stamp_ap: Option<String>,
+    /// 쪽 트리 밖에 있지만 카탈로그가 참조하는 쪽의 콘텐츠.
+    pub orphan_page: Option<String>,
 }
 
 const CMAP_IDENTITY: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
@@ -195,6 +201,14 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
         );
         xo.push_str(&format!("/Fm1 {fm} 0 R "));
     }
+    if let Some(fc) = &o.unused_form {
+        let fm = b.add_stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << {fonts} >>"),
+            fc.as_bytes(),
+            o.compress,
+        );
+        xo.push_str(&format!("/Fm2 {fm} 0 R "));
+    }
     if o.image_cm.is_some() {
         let im = b.add_stream(
             "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
@@ -211,6 +225,16 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
     let mut annot_ids = Vec::new();
     for a in &o.annots {
         annot_ids.push(b.add(a.clone()));
+    }
+    if let Some(ap) = &o.stamp_ap {
+        let fm = b.add_stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 200 40] /Resources << {fonts} >>"),
+            ap.as_bytes(),
+            o.compress,
+        );
+        annot_ids.push(b.add(format!(
+            "<< /Type /Annot /Subtype /Stamp /Rect [10 10 210 50] /AP << /N {fm} 0 R >> >>"
+        )));
     }
     for (i, content) in pages.iter().enumerate() {
         let mut c = content.clone();
@@ -298,6 +322,13 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
             " /Names << /EmbeddedFiles << /Names [{} {fs} 0 R] >> >>",
             lit(name)
         ));
+    }
+    if let Some(oc) = &o.orphan_page {
+        let cs = b.add_stream("", oc.as_bytes(), o.compress);
+        let op = b.add(format!(
+            "<< /Type /Page /MediaBox [0 0 595 842] /Resources {res} /Contents {cs} 0 R >>"
+        ));
+        cat.push_str(&format!(" /OrphanRef {op} 0 R"));
     }
     cat.push_str(" >>");
     b.set(catalog, cat);

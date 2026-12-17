@@ -1,7 +1,7 @@
 //! 메타데이터·첨부·주석·양식 값·북마크·구조 트리의 개인정보 정리.
 
 use crate::Detector;
-use lopdf::{Document, Object, ObjectId, StringFormat};
+use lopdf::{Document, Object, ObjectId};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
@@ -75,63 +75,135 @@ fn mask_string(det: &dyn Detector, b: &[u8]) -> Option<Vec<u8>> {
     Some(encode(&cs.into_iter().collect::<String>(), wide))
 }
 
-/// 사전 하나의 지정한 키 문자열(및 문자열 배열)을 마스킹한다. 바뀐 개수를 돌려준다.
+enum Edit {
+    /// 이 사전의 키 값을 교체.
+    Key(Vec<u8>, Object),
+    /// 간접 문자열 객체를 교체.
+    Obj(ObjectId, Object),
+    /// 간접 사전 객체 안의 키 값을 교체(예: 간접 `/A`의 `/URI`).
+    SubKey(ObjectId, Vec<u8>, Object),
+}
+
+fn mask_obj(det: &dyn Detector, o: &Object) -> Option<Object> {
+    match o {
+        Object::String(s, f) => mask_string(det, s).map(|n| Object::String(n, *f)),
+        Object::Array(a) => {
+            let mut changed = false;
+            let na: Vec<Object> = a
+                .iter()
+                .map(|x| match mask_obj(det, x) {
+                    Some(n) => {
+                        changed = true;
+                        n
+                    }
+                    None => x.clone(),
+                })
+                .collect();
+            changed.then_some(Object::Array(na))
+        }
+        _ => None,
+    }
+}
+
+/// 사전 하나의 지정한 키 문자열(및 문자열 배열, 간접 참조된 문자열·URI 동작)을 마스킹한다. 바뀐 개수를 돌려준다.
 fn mask_keys(doc: &mut Document, id: ObjectId, keys: &[&[u8]], det: &dyn Detector) -> usize {
     let Ok(d) = doc.get_dictionary(id) else {
         return 0;
     };
-    let mut changes: Vec<(Vec<u8>, Object)> = Vec::new();
+    let mut edits: Vec<Edit> = Vec::new();
     for k in keys {
         match d.get(k) {
-            Ok(Object::String(s, f)) => {
-                if let Some(n) = mask_string(det, s) {
-                    changes.push((k.to_vec(), Object::String(n, *f)));
+            Ok(Object::Reference(r)) => {
+                if let Some(n) = doc.get_object(*r).ok().and_then(|t| mask_obj(det, t)) {
+                    edits.push(Edit::Obj(*r, n));
                 }
             }
-            Ok(Object::Array(a)) => {
-                let mut changed = false;
-                let na: Vec<Object> = a
-                    .iter()
-                    .map(|o| match o {
-                        Object::String(s, f) => match mask_string(det, s) {
-                            Some(n) => {
-                                changed = true;
-                                Object::String(n, *f)
-                            }
-                            None => o.clone(),
-                        },
-                        _ => o.clone(),
-                    })
-                    .collect();
-                if changed {
-                    changes.push((k.to_vec(), Object::Array(na)));
+            Ok(o) => {
+                if let Some(n) = mask_obj(det, o) {
+                    edits.push(Edit::Key(k.to_vec(), n));
                 }
             }
-            _ => {}
+            Err(_) => {}
         }
     }
-    // URI 동작 안의 문자열(mailto: 등)
-    let mut action: Option<(ObjectId, Vec<u8>, Object)> = None;
-    if let Ok(Object::Dictionary(a)) = d.get(b"A") {
-        if let Ok(Object::String(s, f)) = a.get(b"URI") {
-            if let Some(n) = mask_string(det, s) {
-                action = Some((id, b"URI".to_vec(), Object::String(n, *f)));
+    // 동작(/A)의 URI(mailto: 등): 직접 사전이든 간접 참조든
+    match d.get(b"A") {
+        Ok(Object::Dictionary(a)) => {
+            if let Some(n) = a.get(b"URI").ok().and_then(|u| mask_obj(det, u)) {
+                edits.push(Edit::Key(
+                    b"A".to_vec(),
+                    Object::Dictionary({
+                        let mut na = a.clone();
+                        na.set("URI", n);
+                        na
+                    }),
+                ));
             }
         }
+        Ok(Object::Reference(r)) => {
+            if let Some(n) = doc
+                .get_dictionary(*r)
+                .ok()
+                .and_then(|a| a.get(b"URI").ok())
+                .and_then(|u| mask_obj(det, u))
+            {
+                edits.push(Edit::SubKey(*r, b"URI".to_vec(), n));
+            }
+        }
+        _ => {}
     }
-    let n = changes.len() + usize::from(action.is_some());
+    let n = edits.len();
     if n > 0 {
-        if let Ok(d) = doc.get_dictionary_mut(id) {
-            for (k, v) in changes {
-                d.set(k, v);
-            }
-            if let Some((_, k, v)) = action {
-                if let Ok(Object::Dictionary(a)) = d.get_mut(b"A") {
-                    a.set(k, v);
+        for e in edits {
+            match e {
+                Edit::Key(k, v) => {
+                    if let Ok(d) = doc.get_dictionary_mut(id) {
+                        d.set(k, v);
+                    }
+                }
+                Edit::Obj(r, v) => {
+                    doc.objects.insert(r, v);
+                }
+                Edit::SubKey(r, k, v) => {
+                    if let Ok(d) = doc.get_dictionary_mut(r) {
+                        d.set(k, v);
+                    }
                 }
             }
+        }
+        if let Ok(d) = doc.get_dictionary_mut(id) {
             d.remove(b"AP"); // 겉모양 스트림에 원문이 남아 있을 수 있어 뷰어가 다시 만들게 한다
         }
+    }
+    n
+}
+
+/// 중첩된 사전·배열을 돌며 `ActualText`/`Alt` 문자열을 마스킹한다(깊이 제한 64).
+fn walk_mask(o: &mut Object, det: &dyn Detector, depth: usize) -> usize {
+    if depth > 64 {
+        return 0;
+    }
+    let mut n = 0;
+    let dict_walk = |d: &mut lopdf::Dictionary, n: &mut usize| {
+        for k in [&b"ActualText"[..], b"Alt"] {
+            if let Some(nv) = d.get(k).ok().and_then(|v| mask_obj(det, v)) {
+                d.set(k.to_vec(), nv);
+                *n += 1;
+            }
+        }
+        for (_, v) in d.iter_mut() {
+            *n += walk_mask(v, det, depth + 1);
+        }
+    };
+    match o {
+        Object::Dictionary(d) => dict_walk(d, &mut n),
+        Object::Stream(s) => dict_walk(&mut s.dict, &mut n),
+        Object::Array(a) => {
+            for v in a.iter_mut() {
+                n += walk_mask(v, det, depth + 1);
+            }
+        }
+        _ => {}
     }
     n
 }
@@ -321,6 +393,11 @@ pub fn scrub(doc: &mut Document, det: &dyn Detector, o: &ScrubOptions) -> ScrubS
             }
         }
     }
-    let _ = StringFormat::Literal; // 형식 보존용 import
+    if o.structure {
+        // 마크드 콘텐츠 속성(Resources/Properties)·구조 요소 등 어디에 있든(직접 값 포함) ActualText/Alt를 마스킹한다.
+        for ob in doc.objects.values_mut() {
+            st.strings_masked += walk_mask(ob, det, 0);
+        }
+    }
     st
 }

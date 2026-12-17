@@ -85,6 +85,10 @@ pub struct Glyph {
     /// 이 글자에 더해진 Tc + Tw (글자 공간 단위).
     pub extra: f64,
     pub font_size: f64,
+    /// 글자 진행 방향(쪽 좌표의 단위 벡터), 쪽 좌표에서의 글자 폭, 글자 높이(em).
+    pub dir: (f64, f64),
+    pub adv: f64,
+    pub em: f64,
     /// 코드를 유니코드로 못 바꿔 U+FFFD로 대체했는가.
     pub unmapped: bool,
 }
@@ -195,6 +199,8 @@ struct Interp<'a> {
     doc: &'a Document,
     lim: &'a Limits,
     fonts: HashMap<ObjectId, Rc<Font>>,
+    direct_fonts: HashMap<(usize, Vec<u8>), Rc<Font>>,
+    form_cache: HashMap<ObjectId, Rc<Vec<Operation>>>,
     scan: PageScan,
     unmapped: usize,
     active_forms: BTreeSet<ObjectId>,
@@ -211,6 +217,8 @@ pub fn scan_page(doc: &Document, page: ObjectId, lim: &Limits) -> Result<PageSca
         doc,
         lim,
         fonts: HashMap::new(),
+        direct_fonts: HashMap::new(),
+        form_cache: HashMap::new(),
         scan: PageScan::default(),
         unmapped: 0,
         active_forms: BTreeSet::new(),
@@ -229,8 +237,12 @@ pub fn scan_page(doc: &Document, page: ObjectId, lim: &Limits) -> Result<PageSca
 }
 
 fn decode(bytes: &[u8], lim: &Limits) -> Result<Vec<Operation>, Error> {
-    let c =
-        Content::decode(bytes).map_err(|e| Error::Pdf(format!("콘텐츠 스트림 해석 실패: {e}")))?;
+    // 해석 못 하는 토큰에서 조용히 멈추면 그 뒤의 개인정보를 놓친다 → 엄격하게 해석하고 실패하면 오류(fail-closed)
+    let c = Content::decode_strict(bytes).map_err(|e| {
+        Error::Pdf(format!(
+            "콘텐츠 스트림에 해석할 수 없는 부분이 있어 중단합니다(뒤쪽 내용을 놓칠 수 있음): {e}"
+        ))
+    })?;
     if c.operations.len() > lim.max_ops {
         return Err(Error::Limit("콘텐츠 연산자 수가 상한을 넘었습니다".into()));
     }
@@ -252,7 +264,14 @@ impl<'a> Interp<'a> {
 
     fn font_for(&mut self, res: Option<&'a Dictionary>, name: &[u8]) -> Option<Rc<Font>> {
         let (id, obj) = self.lookup(res, b"Font", name)?;
-        if let Some(f) = id.and_then(|i| self.fonts.get(&i)) {
+        let dkey = (
+            res.map_or(0, |r| r as *const Dictionary as usize),
+            name.to_vec(),
+        );
+        if let Some(f) = id
+            .and_then(|i| self.fonts.get(&i))
+            .or_else(|| self.direct_fonts.get(&dkey))
+        {
             return Some(f.clone());
         }
         let f = Rc::new(Font::from_dict(self.doc, obj.as_dict().ok()?));
@@ -261,9 +280,10 @@ impl<'a> Interp<'a> {
                 .warnings
                 .push("세로쓰기 글꼴은 위치가 부정확할 수 있습니다".into());
         }
-        if let Some(i) = id {
-            self.fonts.insert(i, f.clone());
-        }
+        match id {
+            Some(i) => self.fonts.insert(i, f.clone()),
+            None => self.direct_fonts.insert(dkey, f.clone()),
+        };
         Some(f)
     }
 
@@ -355,14 +375,16 @@ impl<'a> Interp<'a> {
                         tm = tlm;
                     }
                     if let Some(Object::String(s, _)) = a.last() {
-                        self.show(stream, idx, 0, s, &gs, &mut tm);
+                        self.show(stream, idx, 0, s, &gs, &mut tm)?;
                     }
                 }
                 "TJ" => {
                     if let Some(Object::Array(arr)) = a.first() {
                         for (k, el) in arr.iter().enumerate() {
                             match el {
-                                Object::String(s, _) => self.show(stream, idx, k, s, &gs, &mut tm),
+                                Object::String(s, _) => {
+                                    self.show(stream, idx, k, s, &gs, &mut tm)?
+                                }
                                 o => {
                                     if let Some(n) = num(o) {
                                         let tx = -n / 1000.0 * gs.fs * gs.th;
@@ -410,13 +432,27 @@ impl<'a> Interp<'a> {
         let (Some(fid), true) = (id, sub == b"Form") else {
             return Ok(());
         };
-        if depth >= self.lim.max_form_depth || self.active_forms.contains(&fid) {
-            return Ok(());
+        if depth >= self.lim.max_form_depth {
+            return Err(Error::Limit(
+                "폼 XObject 중첩이 너무 깊어 그 안의 글자를 검사할 수 없습니다".into(),
+            ));
         }
-        let bytes = s
-            .decompressed_content_with_limit(self.lim.max_stream_bytes)
-            .map_err(|e| Error::Pdf(format!("폼 XObject 압축 해제 실패: {e}")))?;
-        let ops = decode(&bytes, self.lim)?;
+        if self.active_forms.contains(&fid) {
+            return Err(Error::Pdf(
+                "폼 XObject가 자기 자신을 다시 부릅니다(순환)".into(),
+            ));
+        }
+        let ops = match self.form_cache.get(&fid) {
+            Some(o) => o.clone(),
+            None => {
+                let bytes = s
+                    .decompressed_content_with_limit(self.lim.max_stream_bytes)
+                    .map_err(|e| Error::Pdf(format!("폼 XObject 압축 해제 실패: {e}")))?;
+                let o = Rc::new(decode(&bytes, self.lim)?);
+                self.form_cache.insert(fid, o.clone());
+                o
+            }
+        };
         let fm: Vec<f64> = s
             .dict
             .get(b"Matrix")
@@ -439,7 +475,7 @@ impl<'a> Interp<'a> {
         self.active_forms.insert(fid);
         let r = self.run(StreamRef::Form(fid), &ops, fres, m, depth + 1);
         self.active_forms.remove(&fid);
-        self.scan.forms.insert(fid, ops);
+        self.scan.forms.entry(fid).or_insert_with(|| (*ops).clone());
         r
     }
 
@@ -451,7 +487,10 @@ impl<'a> Interp<'a> {
         s: &[u8],
         gs: &GState,
         tm: &mut M,
-    ) {
+    ) -> Result<(), Error> {
+        if self.scan.glyphs.len() + s.len() > self.lim.max_glyphs {
+            return Err(Error::Limit("쪽의 글자 수가 상한을 넘었습니다".into()));
+        }
         let font = match &gs.font {
             Some(f) => f.clone(),
             None => Rc::new(Font::from_dict(self.doc, &Dictionary::new())),
@@ -484,11 +523,67 @@ impl<'a> Interp<'a> {
                 w0,
                 extra,
                 font_size: gs.fs,
+                dir: {
+                    let l = trm[0].hypot(trm[1]).max(1e-9);
+                    (trm[0] / l, trm[1] / l)
+                },
+                adv: w0.max(0.02) * trm[0].hypot(trm[1]),
+                em: (font.ascent - font.descent) * trm[2].hypot(trm[3]),
                 unmapped,
             });
             let tx = (w0 * gs.fs + extra) * gs.th;
             *tm = mul(&[1.0, 0.0, 0.0, 1.0, tx, 0.0], tm);
             byte += len;
         }
+        Ok(())
     }
+}
+
+/// 쪽에서 `Do`로 불리지 않는 폼 XObject·타일링 패턴·주석 겉모양 스트림을 단독으로 해석한다.
+/// 좌표는 그 스트림 자신의 공간이다.
+pub fn scan_form(doc: &Document, fid: ObjectId, lim: &Limits) -> Result<PageScan, Error> {
+    let Ok(Object::Stream(st)) = doc.get_object(fid) else {
+        return Err(Error::Pdf("스트림이 아님".into()));
+    };
+    let bytes = st
+        .decompressed_content_with_limit(lim.max_stream_bytes)
+        .map_err(|e| Error::Pdf(format!("압축 해제 실패: {e}")))?;
+    let ops = decode(&bytes, lim)?;
+    let fm: Vec<f64> = st
+        .dict
+        .get(b"Matrix")
+        .ok()
+        .and_then(|o| deref(doc, o).as_array().ok())
+        .map(|v| v.iter().filter_map(|o| num(deref(doc, o))).collect())
+        .unwrap_or_default();
+    let ctm = if let [a, b, c, d, e, f] = fm[..] {
+        [a, b, c, d, e, f]
+    } else {
+        ID
+    };
+    let res = st
+        .dict
+        .get(b"Resources")
+        .ok()
+        .and_then(|o| deref(doc, o).as_dict().ok());
+    let mut it = Interp {
+        doc,
+        lim,
+        fonts: HashMap::new(),
+        direct_fonts: HashMap::new(),
+        form_cache: HashMap::new(),
+        scan: PageScan::default(),
+        unmapped: 0,
+        active_forms: BTreeSet::from([fid]),
+        ops_seen: 0,
+    };
+    it.run(StreamRef::Form(fid), &ops, res, ctm, 1)?;
+    it.scan.forms.insert(fid, ops);
+    if it.unmapped > 0 {
+        it.scan.warnings.push(format!(
+            "글자 {}개의 유니코드를 알 수 없어 감지에서 빠집니다",
+            it.unmapped
+        ));
+    }
+    Ok(it.scan)
 }

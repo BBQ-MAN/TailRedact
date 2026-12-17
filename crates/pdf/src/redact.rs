@@ -172,6 +172,9 @@ fn in_any(rects: &[Rect], g: &Glyph) -> bool {
     rects.iter().any(|r| r.contains(g.rect.cx(), g.rect.cy()))
 }
 
+/// 사각형 수 × 글자 수가 너무 크면 중단(적대적 입력의 시간 폭주 방지).
+const MAX_WORK: usize = 2_000_000_000;
+
 /// 계획대로 삭제를 적용한다.
 pub fn redact_pages(doc: &mut Document, plan: &Plan, lim: &Limits) -> Result<RedactStats, Error> {
     let mut stats = RedactStats::default();
@@ -187,9 +190,85 @@ pub fn redact_pages(doc: &mut Document, plan: &Plan, lim: &Limits) -> Result<Red
             });
             continue;
         };
-        redact_page(doc, number, pid, rects, lim, &mut stats)?;
+        // 검토 파일에서 온 사각형은 x0>x1처럼 뒤집혀 있을 수 있다.
+        let rects: Vec<Rect> = rects
+            .iter()
+            .map(|r| Rect::new(r.x0, r.y0, r.x1, r.y1))
+            .collect();
+        redact_page(doc, number, pid, &rects, lim, &mut stats)?;
     }
     Ok(stats)
+}
+
+/// 폼 XObject에 속한 글자 삭제를 제자리에 적용한다. `wrap`이 있으면 그 폼 끝에 가림 상자도 그린다.
+fn apply_form_rewrites(
+    doc: &mut Document,
+    scan: &crate::interp::PageScan,
+    groups: &BTreeMap<StreamRef, BTreeMap<Key, Vec<Hit>>>,
+    wrap: Option<(ObjectId, &[Rect])>,
+    number: u32,
+    stats: &mut RedactStats,
+) -> Result<(), Error> {
+    for (stream, hits) in groups {
+        let StreamRef::Form(fid) = stream else {
+            continue;
+        };
+        if scan.form_uses.get(fid).copied().unwrap_or(0) > 1 {
+            stats.warnings.push(Warning {
+                page: Some(number),
+                message: "여러 번 쓰이는 폼 XObject 안의 글자를 지워 같은 폼을 쓰는 다른 위치의 글자도 함께 지워집니다".into(),
+            });
+        }
+        let Some(ops) = scan.forms.get(fid) else {
+            continue;
+        };
+        let mut new_ops = rewrite(ops, hits);
+        strip_marked_text(&mut new_ops);
+        let mut bytes = encode(new_ops)?;
+        if let Some((wid, rects)) = wrap.filter(|w| w.0 == *fid) {
+            let _ = wid;
+            let mut b = b"q\n".to_vec();
+            b.extend(bytes);
+            b.extend_from_slice(b"\nQ\n");
+            b.extend(rect_ops(rects));
+            bytes = b;
+        }
+        if let Ok(Object::Stream(st)) = doc.get_object_mut(*fid) {
+            st.set_plain_content(bytes);
+            let _ = st.compress();
+        }
+    }
+    Ok(())
+}
+
+fn hit_glyphs<'a>(
+    scan: &'a crate::interp::PageScan,
+    rects: &[Rect],
+    number: u32,
+    stats: &mut RedactStats,
+) -> Result<Vec<&'a Glyph>, Error> {
+    if rects.len().saturating_mul(scan.glyphs.len()) > MAX_WORK {
+        return Err(Error::Limit(
+            "가릴 영역과 글자 수의 곱이 너무 큽니다".into(),
+        ));
+    }
+    let hits: Vec<&Glyph> = scan.glyphs.iter().filter(|g| in_any(rects, g)).collect();
+    for r in rects {
+        if !scan
+            .glyphs
+            .iter()
+            .any(|g| r.contains(g.rect.cx(), g.rect.cy()))
+        {
+            stats.warnings.push(Warning {
+                page: Some(number),
+                message: format!(
+                    "사각형 [{:.0},{:.0},{:.0},{:.0}] 안에 지울 글자가 없습니다(이미지·빈 영역이면 정상, 좌표를 확인하세요)",
+                    r.x0, r.y0, r.x1, r.y1
+                ),
+            });
+        }
+    }
+    Ok(hits)
 }
 
 fn redact_page(
@@ -201,30 +280,10 @@ fn redact_page(
     stats: &mut RedactStats,
 ) -> Result<(), Error> {
     let mut scan = scan_page(doc, pid, lim)?;
-    let hit_glyphs: Vec<&Glyph> = scan.glyphs.iter().filter(|g| in_any(rects, g)).collect();
-    stats.glyphs_removed += hit_glyphs.len();
-    let groups = group(&hit_glyphs);
-
-    // 폼 XObject는 제자리에서 고친다. 여러 번 쓰이면 다른 곳의 글자도 함께 사라진다(과삭제).
-    for (stream, hits) in &groups {
-        if let StreamRef::Form(fid) = stream {
-            if scan.form_uses.get(fid).copied().unwrap_or(0) > 1 {
-                stats.warnings.push(Warning {
-                    page: Some(number),
-                    message: "여러 번 쓰이는 폼 XObject 안의 글자를 지워 같은 폼을 쓰는 다른 위치의 글자도 함께 지워집니다".into(),
-                });
-            }
-            if let Some(ops) = scan.forms.get(fid) {
-                let mut new_ops = rewrite(ops, hits);
-                strip_marked_text(&mut new_ops);
-                let bytes = encode(new_ops)?;
-                if let Ok(Object::Stream(s)) = doc.get_object_mut(*fid) {
-                    s.set_plain_content(bytes);
-                    let _ = s.compress();
-                }
-            }
-        }
-    }
+    let hits = hit_glyphs(&scan, rects, number, stats)?;
+    stats.glyphs_removed += hits.len();
+    let groups = group(&hits);
+    apply_form_rewrites(doc, &scan, &groups, None, number, stats)?;
 
     let mut ops = match groups.get(&StreamRef::Page) {
         Some(h) => rewrite(&scan.ops, h),
@@ -254,6 +313,52 @@ fn redact_page(
         )));
     }
     Ok(())
+}
+
+/// 쪽 트리에서 실행되지 않지만 파일에 남은 글자 담는 스트림(미사용 폼·패턴·주석 겉모양·트리 밖 쪽)에서
+/// 탐지된 개인정보를 지운다. 이런 곳은 일반 삭제 경로가 보지 못해 따로 훑는다.
+pub fn redact_unreached(
+    doc: &mut Document,
+    det: &dyn crate::Detector,
+    lim: &Limits,
+) -> Result<RedactStats, Error> {
+    let mut stats = RedactStats::default();
+    let un = crate::unreached(doc, lim)?;
+    let mut next = 0usize;
+    for fid in un.forms {
+        let scan = crate::interp::scan_form(doc, fid, lim)?;
+        let (t, v) = (
+            crate::text::build(&scan.glyphs),
+            crate::text::build_visual(&scan.glyphs),
+        );
+        let found = crate::findings_from(&scan.glyphs, [&t, &v], det, 0, &mut next);
+        let rects: Vec<Rect> = found.into_iter().flat_map(|f| f.rects).collect();
+        if rects.is_empty() {
+            continue;
+        }
+        let hits = hit_glyphs(&scan, &rects, 0, &mut stats)?;
+        stats.glyphs_removed += hits.len();
+        let groups = group(&hits);
+        apply_form_rewrites(doc, &scan, &groups, Some((fid, &rects)), 0, &mut stats)?;
+        stats.rects_drawn += rects.len();
+        stats.pages_changed += 1;
+        let after = crate::interp::scan_form(doc, fid, lim)?;
+        if after.glyphs.iter().any(|g| in_any(&rects, g)) {
+            return Err(Error::Pdf(format!(
+                "삭제 검증 실패: 미사용 스트림 {} {}에 글자가 남음",
+                fid.0, fid.1
+            )));
+        }
+    }
+    for pid in un.pages {
+        let info = crate::analyze_page(doc, 0, pid, lim)?;
+        let found = crate::findings_for(&info, det, &mut next);
+        let rects: Vec<Rect> = found.into_iter().flat_map(|f| f.rects).collect();
+        if !rects.is_empty() {
+            redact_page(doc, 0, pid, &rects, lim, &mut stats)?;
+        }
+    }
+    Ok(stats)
 }
 
 /// 저장 전 정리 후 바이트로 직렬화(전체 다시 쓰기: 증분 저장 이전 버전·고아 객체 제거).

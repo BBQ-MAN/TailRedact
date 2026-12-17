@@ -29,7 +29,10 @@ pub fn run(a: ScanArgs) -> Result<ExitCode> {
         std::fs::read(&a.input).with_context(|| format!("읽을 수 없음: {}", a.input.display()))?;
     let lim = Limits::default();
     let doc = load(&bytes, a.detect.password.as_deref(), &lim)?;
-    let mut rep = scan_document(&doc, &det, &lim)?;
+    let mut rep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scan_document(&doc, &det, &lim)
+    }))
+    .map_err(|_| anyhow::anyhow!("내부 오류(패닉): 이 파일은 검사하지 못했습니다"))??;
     if let Some(e) = det.take_error() {
         anyhow::bail!("NER 오류: {e}");
     }

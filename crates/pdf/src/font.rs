@@ -8,6 +8,8 @@ use std::collections::HashMap;
 #[derive(Debug, Default, Clone)]
 pub struct CMap {
     pub code_len: Option<usize>,
+    /// (바이트 수, 하한, 상한) — 가변 길이 코드 분리에 쓴다.
+    pub codespaces: Vec<(usize, u32, u32)>,
     singles: HashMap<u32, String>,
     ranges: Vec<(u32, u32, Dst)>,
 }
@@ -105,8 +107,15 @@ impl CMap {
             match w.as_str() {
                 "begincodespacerange" => {
                     i += 1;
-                    if let Some(Tok::Hex(h)) = toks.get(i) {
-                        cm.code_len.get_or_insert(h.len());
+                    while let (Some(Tok::Hex(lo)), Some(Tok::Hex(hi))) =
+                        (toks.get(i), toks.get(i + 1))
+                    {
+                        cm.code_len.get_or_insert(lo.len());
+                        if cm.codespaces.len() < 1000 {
+                            cm.codespaces
+                                .push((lo.len().clamp(1, 4), be_num(lo), be_num(hi)));
+                        }
+                        i += 2;
                     }
                 }
                 "beginbfchar" => {
@@ -127,7 +136,9 @@ impl CMap {
                         let (lo, hi) = (be_num(lo), be_num(hi));
                         match toks.get(i + 2) {
                             Some(Tok::Hex(d)) => {
-                                cm.ranges.push((lo, hi, Dst::Start(utf16_units(d))));
+                                if cm.ranges.len() < 400_000 {
+                                    cm.ranges.push((lo, hi, Dst::Start(utf16_units(d))));
+                                }
                                 i += 3;
                             }
                             Some(Tok::Open) => {
@@ -137,7 +148,9 @@ impl CMap {
                                     list.push(units_to_string(&utf16_units(d)));
                                     j += 1;
                                 }
-                                cm.ranges.push((lo, hi, Dst::List(list)));
+                                if cm.ranges.len() < 400_000 {
+                                    cm.ranges.push((lo, hi, Dst::List(list)));
+                                }
                                 i = j + 1; // 닫는 ]
                             }
                             _ => break,
@@ -148,6 +161,7 @@ impl CMap {
             }
             i += 1;
         }
+        cm.ranges.sort_by_key(|r| r.0);
         cm
     }
 
@@ -155,7 +169,13 @@ impl CMap {
         if let Some(s) = self.singles.get(&code) {
             return Some(s.clone());
         }
-        for (lo, hi, dst) in &self.ranges {
+        // 하한 기준으로 정렬돼 있으므로 이분 탐색(겹치는 범위는 드물어 직전 후보만 본다)
+        let idx = self.ranges.partition_point(|r| r.0 <= code);
+        for (lo, hi, dst) in idx
+            .checked_sub(1)
+            .and_then(|k| self.ranges.get(k))
+            .into_iter()
+        {
             if (*lo..=*hi).contains(&code) {
                 let off = code - lo;
                 return match dst {
@@ -187,6 +207,11 @@ pub struct Font {
     missing_width: f64,
     dw: f64,
     cid_w: HashMap<u32, f64>,
+    cid_ranges: Vec<(u32, u32, f64)>,
+    /// 인코딩 CMap의 코드 공간(가변 길이 분리용). 비어 있으면 `two_byte`로 판단.
+    codespaces: Vec<(usize, u32, u32)>,
+    /// KSC/UHC 계열 이름 CMap: 0x80 미만 1바이트, 이상 2바이트.
+    mixed_uhc: bool,
     pub ascent: f64,
     pub descent: f64,
     /// 가로쓰기가 아닌 글꼴(미지원 경고용).
@@ -211,10 +236,8 @@ const CP1252_HI: [char; 32] = [
 ];
 
 fn glyph_name_to_char(n: &str) -> Option<char> {
-    if let Some(h) = n.strip_prefix("uni").filter(|h| h.len() >= 4) {
-        return u32::from_str_radix(&h[..4], 16)
-            .ok()
-            .and_then(char::from_u32);
+    if let Some(h) = n.strip_prefix("uni").and_then(|h| h.get(..4)) {
+        return u32::from_str_radix(h, 16).ok().and_then(char::from_u32);
     }
     let digits = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -277,6 +300,9 @@ impl Font {
             missing_width: 0.0,
             dw: 1000.0,
             cid_w: HashMap::new(),
+            cid_ranges: Vec::new(),
+            codespaces: Vec::new(),
+            mixed_uhc: false,
             ascent: 0.8,
             descent: -0.2,
             vertical: false,
@@ -288,12 +314,14 @@ impl Font {
                 Ok(Object::Name(n)) => {
                     let n = String::from_utf8_lossy(n);
                     f.ucs2 = n.contains("UCS2") || n.contains("UTF16");
+                    f.mixed_uhc = n.contains("UHC") || n.starts_with("KSC");
                     f.vertical = n.ends_with("-V");
                 }
                 Ok(Object::Stream(s)) => {
                     if let Ok(b) = s.decompressed_content_with_limit(CAP) {
                         let cm = CMap::parse(&b);
                         f.two_byte = cm.code_len.unwrap_or(2) >= 2;
+                        f.codespaces = cm.codespaces;
                     }
                 }
                 _ => {}
@@ -314,6 +342,7 @@ impl Font {
                     }
                 }
                 f.read_descriptor(doc, desc);
+                f.finish_widths();
             }
         } else {
             f.first_char = d.get(b"FirstChar").ok().and_then(num).unwrap_or(0.0) as u32;
@@ -365,7 +394,9 @@ impl Font {
                 Some(Object::Array(ws)) => {
                     for (k, w) in ws.iter().enumerate() {
                         if let Some(w) = num(deref(doc, w)) {
-                            self.cid_w.insert(c as u32 + k as u32, w);
+                            if self.cid_w.len() < 200_000 {
+                                self.cid_w.insert((c as u32).saturating_add(k as u32), w);
+                            }
                         }
                     }
                     i += 2;
@@ -376,14 +407,18 @@ impl Font {
                     else {
                         break;
                     };
-                    for cid in (c as u32)..=(hi as u32).min(c as u32 + 70_000) {
-                        self.cid_w.insert(cid, w);
+                    if self.cid_ranges.len() < 100_000 {
+                        self.cid_ranges.push((c as u32, hi as u32, w));
                     }
                     i += 3;
                 }
                 None => break,
             }
         }
+    }
+
+    fn finish_widths(&mut self) {
+        self.cid_ranges.sort_by_key(|r| r.0);
     }
 
     fn build_simple_encoding(&mut self, doc: &Document, d: &Dictionary) {
@@ -420,7 +455,42 @@ impl Font {
 
     /// 문자열 바이트를 (코드, 바이트 수) 목록으로 나눈다.
     pub fn split(&self, bytes: &[u8]) -> Vec<(u32, usize)> {
-        if self.two_byte {
+        if self.mixed_uhc {
+            let (mut out, mut i) = (Vec::new(), 0);
+            while i < bytes.len() {
+                let n = if bytes[i] < 0x80 {
+                    1
+                } else {
+                    2.min(bytes.len() - i)
+                };
+                out.push((be_num(&bytes[i..i + n]), n));
+                i += n;
+            }
+            out
+        } else if self.two_byte && self.codespaces.iter().any(|c| c.0 != 2) {
+            let (mut out, mut i) = (Vec::new(), 0);
+            while i < bytes.len() {
+                let rest = &bytes[i..];
+                let n = (1..=4usize.min(rest.len()))
+                    .find(|&n| {
+                        let v = be_num(&rest[..n]);
+                        self.codespaces
+                            .iter()
+                            .any(|&(l, lo, hi)| l == n && (lo..=hi).contains(&v))
+                    })
+                    .unwrap_or_else(|| {
+                        self.codespaces
+                            .iter()
+                            .map(|c| c.0)
+                            .min()
+                            .unwrap_or(1)
+                            .min(rest.len())
+                    });
+                out.push((be_num(&rest[..n]), n));
+                i += n;
+            }
+            out
+        } else if self.two_byte {
             bytes.chunks(2).map(|c| (be_num(c), c.len())).collect()
         } else {
             bytes.iter().map(|&b| (b as u32, 1)).collect()
@@ -430,7 +500,15 @@ impl Font {
     /// 글자 폭(1/1000 em).
     pub fn width(&self, code: u32) -> f64 {
         if self.two_byte {
-            return self.cid_w.get(&code).copied().unwrap_or(self.dw);
+            if let Some(w) = self.cid_w.get(&code) {
+                return *w;
+            }
+            let idx = self.cid_ranges.partition_point(|r| r.0 <= code);
+            return idx
+                .checked_sub(1)
+                .and_then(|k| self.cid_ranges.get(k))
+                .filter(|r| code <= r.1)
+                .map_or(self.dw, |r| r.2);
         }
         let idx = code.checked_sub(self.first_char).map(|i| i as usize);
         match idx.and_then(|i| self.widths.get(i)) {
@@ -484,5 +562,53 @@ mod tests {
         assert_eq!(glyph_name_to_char("three"), Some('3'));
         assert_eq!(glyph_name_to_char("hyphen"), Some('-'));
         assert_eq!(glyph_name_to_char("A"), Some('A'));
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use lopdf::dictionary;
+
+    fn type0(encoding: &str, w: Vec<Object>) -> (Document, Dictionary) {
+        let desc = dictionary! { "Type" => "Font", "Subtype" => "CIDFontType0", "DW" => 1000, "W" => Object::Array(w) };
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "Encoding" => Object::Name(encoding.as_bytes().to_vec()),
+            "DescendantFonts" => Object::Array(vec![Object::Dictionary(desc)]),
+        };
+        (Document::new(), font)
+    }
+
+    #[test]
+    fn glyph_name_with_multibyte_does_not_panic() {
+        assert_eq!(glyph_name_to_char("uniAB\u{FFFD}"), None);
+        assert_eq!(glyph_name_to_char("uni"), None);
+    }
+
+    #[test]
+    fn huge_cid_widths_do_not_overflow_or_blow_up() {
+        let w = vec![
+            Object::Integer(4_294_967_295),
+            Object::Integer(4_294_967_295),
+            Object::Integer(5),
+            Object::Integer(4_294_967_290),
+            Object::Array(vec![Object::Integer(7); 10]),
+            Object::Integer(0),
+            Object::Integer(4_000_000_000),
+            Object::Integer(9),
+        ];
+        let (doc, d) = type0("Identity-H", w);
+        let f = Font::from_dict(&doc, &d);
+        assert!(matches!(f.width(4_294_967_295), 5.0 | 7.0));
+        assert_eq!(f.width(100), 9.0, "범위 폭은 범위 저장으로 조회");
+        assert_eq!(f.width(4_294_967_291), 7.0);
+    }
+
+    #[test]
+    fn mixed_width_uhc_splits_ascii_and_hangul() {
+        let (doc, d) = type0("KSCms-UHC-H", vec![]);
+        let f = Font::from_dict(&doc, &d);
+        assert_eq!(f.split(b"A\xB0\xA10"), vec![(65, 1), (0xB0A1, 2), (48, 1)]);
+        assert_eq!(f.split(b"\xB0"), vec![(0xB0, 1)], "홀수 끝 바이트도 안전");
     }
 }
