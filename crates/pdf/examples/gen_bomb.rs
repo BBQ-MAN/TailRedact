@@ -4,5 +4,15 @@ use tailredact_pdf::testgen::*;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let n: usize = a[1].parse().expect("개수");
-    std::fs::write(&a[2], make_pdf(&["q\n".repeat(n)], &Opts { compress: true, ..Opts::default() })).expect("쓰기");
+    std::fs::write(
+        &a[2],
+        make_pdf(
+            &["q\n".repeat(n)],
+            &Opts {
+                compress: true,
+                ..Opts::default()
+            },
+        ),
+    )
+    .expect("쓰기");
 }
