@@ -68,6 +68,25 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fd);
 }
 
+/// 경고는 잘라 보여 주지 않고 접이식으로 전부 보인다(중요한 경고가 뒤에 있을 수 있다).
+fn warnings_list(ui: &mut egui::Ui, ws: &[tailredact_pdf::Warning], salt: &str) {
+    if ws.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(format!("경고 {}건", ws.len()))
+        .id_salt(salt)
+        .default_open(ws.len() <= 3)
+        .show(ui, |ui| {
+            for w in ws {
+                ui.small(format!(
+                    "{}{}",
+                    w.page.map_or(String::new(), |p| format!("(쪽 {p}) ")),
+                    w.message
+                ));
+            }
+        });
+}
+
 fn fmt_size(b: u64) -> String {
     if b >= 1 << 20 {
         format!("{:.1}MB", b as f64 / (1u64 << 20) as f64)
@@ -107,6 +126,10 @@ impl App {
     }
 
     pub fn add_paths(&mut self, paths: Vec<PathBuf>) {
+        if self.dialog.take().is_some() {
+            self.notices
+                .push("목록이 바뀌어 확인 창을 닫았습니다. 다시 \"모두 가리기\"를 누르세요".into());
+        }
         let (n, problems) = self.lib.add_paths(&paths);
         self.notices.push(format!("{n}개 파일을 목록에 더했습니다"));
         self.notices.extend(problems);
@@ -133,15 +156,23 @@ impl App {
     }
 
     pub fn start_scan(&mut self, ctx: &egui::Context) {
+        self.scan_targets(ctx, false);
+    }
+
+    /// `only_unscanned`: 가리기 전에 자동으로 도는 검사는 아직 검사 결과가 없는 파일만 다룬다.
+    fn scan_targets(&mut self, ctx: &egui::Context, only_unscanned: bool) -> bool {
         if self.busy.is_some() || !self.ai_ready() {
-            return;
+            return false;
         }
         self.drop_stale_results();
         let tasks: Vec<ScanTask> = self
             .lib
             .entries
             .iter()
-            .filter(|e| !matches!(e.status, Status::Scanning | Status::Redacting))
+            .filter(|e| match &e.status {
+                Status::Scanning | Status::Redacting | Status::Done => false,
+                _ => !only_unscanned || e.scan.is_none(),
+            })
             .map(|e| ScanTask {
                 id: e.id,
                 path: e.path.clone(),
@@ -149,7 +180,7 @@ impl App {
             .collect();
         if tasks.is_empty() {
             self.notices.push("검사할 파일이 없습니다".into());
-            return;
+            return false;
         }
         for t in &tasks {
             if let Some(e) = self.lib.get_mut(t.id) {
@@ -165,6 +196,7 @@ impl App {
             self.cancel.clone(),
             Self::repaint_fn(ctx),
         );
+        true
     }
 
     fn begin(&mut self, run: Run, n: usize) {
@@ -192,8 +224,7 @@ impl App {
             return;
         }
         if targets.iter().any(|e| e.scan.is_none()) {
-            self.redact_after_scan = true;
-            self.start_scan(ctx);
+            self.redact_after_scan = self.scan_targets(ctx, true);
             return;
         }
         let damaged: Vec<(String, String)> = targets
@@ -215,11 +246,12 @@ impl App {
     }
 
     fn run_redact(&mut self, ctx: &egui::Context, policy: DamagedPolicy) {
+        self.drop_stale_results();
         let tasks: Vec<RedactTask> = self
             .lib
             .entries
             .iter()
-            .filter(|e| matches!(e.status, Status::Waiting | Status::Scanned))
+            .filter(|e| matches!(e.status, Status::Scanned) && e.scan.is_some())
             .map(|e| RedactTask {
                 exclude: e
                     .scan
@@ -408,7 +440,8 @@ impl App {
         if !dropped.is_empty() {
             self.add_paths(dropped);
         }
-        let busy = self.busy.is_some();
+        // 확인 창이 떠 있는 동안에는 작업·옵션 입력을 막는다(옵션이 바뀐 채 계속하면 낡은 검사 결과가 쓰인다).
+        let busy = self.busy.is_some() || self.dialog.is_some();
 
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &ctx, busy));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, busy));
@@ -624,7 +657,7 @@ impl App {
         if self.lib.entries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    RichText::new("PDF 파일이나 폴더를 여기에 끌어다 놓으세요\n(하위 폴더의 PDF도 모두 불러옵니다)")
+                    RichText::new("PDF 파일이나 폴더를 여기에 끌어다 놓으세요\n(하위 폴더의 PDF도 모두 불러옵니다. 바로가기·심볼릭 링크는 건너뜁니다)")
                         .size(18.0)
                         .weak(),
                 );
@@ -739,13 +772,16 @@ impl App {
                     ),
                 );
             }
-            for w in d.warnings.iter().take(6) {
-                ui.small(format!(
-                    "경고{}: {}",
-                    w.page.map_or(String::new(), |p| format!("(쪽 {p})")),
-                    w.message
-                ));
+            if d.raster_failed > 0 {
+                ui.colored_label(
+                    WARN,
+                    format!(
+                        "▲ 이미지로 바꾸지 못한 쪽이 {}개 있습니다(그 쪽은 원래 모양/텍스트 가림 상태로 남음). 아래 경고를 확인하세요.",
+                        d.raster_failed
+                    ),
+                );
             }
+            warnings_list(ui, &d.warnings, "result");
         }
         let Some(s) = &mut e.scan else {
             if matches!(e.status, Status::Waiting) {
@@ -764,13 +800,7 @@ impl App {
                 ),
             );
         }
-        for w in s.warnings.iter().take(4) {
-            ui.small(format!(
-                "경고{}: {}",
-                w.page.map_or(String::new(), |p| format!("(쪽 {p})")),
-                w.message
-            ));
-        }
+        warnings_list(ui, &s.warnings, "scan");
         ui.horizontal(|ui| {
             ui.label(format!(
                 "탐지 {}건 — 체크한 항목만 가립니다(내용은 별표로 가려 보입니다)",

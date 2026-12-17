@@ -15,3 +15,5 @@ panic = "deny"
 
 [profile.release]
 lto = "thin"
+# 배포 바이너리 크기를 줄인다(디버그 심볼 제거). 충돌 보고서의 함수 이름은 사라진다.
+strip = "symbols"

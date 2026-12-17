@@ -30,3 +30,7 @@ if [ -f "$($T model path)/model.onnx" ]; then
   $T redact out/sample.pdf -o out/sample.redacted.ner.pdf --force --ner
   python3 tools/raw_search.py out/sample.redacted.ner.pdf
 else echo "(모델 없음: \`$T model download\` 후 다시 실행)"; fi
+echo "── 7) 이미지로 강제 변환(--rasterize all): 글꼴·글자 층이 결과에 남지 않는지"
+$T redact out/sample.pdf -o out/sample.raster.pdf --force --rasterize all
+python3 tools/raw_search.py out/sample.raster.pdf
+if grep -aq "/Font" out/sample.raster.pdf; then echo "실패: /Font가 남아 있음"; exit 1; else echo "확인: 결과에 /Font 없음(글꼴·글자 층 제거)"; fi

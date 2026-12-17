@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>꼬리가림 2회차 검토 보고서 (2026-12-17)</title>
+<style>
+:root{--ink:#1d2433;--mute:#5b6577;--line:#dfe3ea;--bg:#f7f8fa;--ok:#157f4b;--warn:#b25e00;--bad:#b3261e;--acc:#2358d6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+main{max-width:880px;margin:0 auto;padding:32px 20px 80px}
+h1{font-size:28px;margin:0 0 6px} h2{font-size:21px;margin:44px 0 12px;padding-top:12px;border-top:2px solid var(--ink)} h3{font-size:17px;margin:22px 0 6px}
+.sub{color:var(--mute);margin:0 0 22px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:12px 0}
+.sum{border-left:6px solid var(--acc)}
+.pill{display:inline-block;border-radius:999px;padding:1px 10px;font-size:13px;font-weight:700;margin-right:6px}
+.ok{background:#e3f4ea;color:var(--ok)} .warn{background:#fff0dc;color:var(--warn)} .bad{background:#fde7e5;color:var(--bad)} .acc{background:#e4ecfd;color:var(--acc)}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:15px}
+th,td{padding:9px 11px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top} th{background:#eef1f6}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.dec td:first-child{width:34px;font-weight:700;color:var(--acc)} .dec td:nth-child(2){width:130px}
+.bar{display:flex;align-items:center;gap:10px;margin:6px 0} .lab{width:150px;font-size:14px;color:var(--mute)}
+.track{flex:1;background:#e8ebf1;border-radius:6px;height:16px;overflow:hidden} .track i{display:block;height:100%;background:#8fa8e8} .track i.hi{background:var(--acc)} .track i.lo{background:#c9ced9}
+.bar b{width:56px;text-align:right;font-variant-numeric:tabular-nums}
+code{background:#eef1f6;padding:1px 6px;border-radius:5px;font-size:14px} pre{background:#1d2433;color:#e8ecf5;padding:14px 16px;border-radius:10px;overflow:auto;font-size:13.5px;line-height:1.55}
+.note{color:var(--mute);font-size:14px} ul{padding-left:22px} li{margin:4px 0}
+
+.shots{display:grid;grid-template-columns:repeat(3,1fr);gap:10px} .shots figure{margin:0;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px} .shots img{width:100%;display:block;border-radius:4px} .shots figcaption{font-size:13px;color:var(--mute);padding:4px 2px 0}
+.dec2 td:first-child{width:34px;font-weight:700;color:var(--acc)} .dec2 td:nth-child(2){width:150px;font-weight:700}
+</style></head><body><main>
+<h1>꼬리가림(TailRedact) 2회차 검토 보고서</h1>
+<p class="sub">2026-12-17 · 사용자 결정 반영 + GUI · 이름은 그대로(확정) · 전부 이 컴퓨터 안에서 만들고 확인했습니다</p>
+
+<div class="card sum">
+<p><b>한 줄 요약.</b> 결정하신 대로 <b>기본은 텍스트 가림</b>, <b>이미지 강제 변환은 옵션</b>, <b>AI 인식은 기본 끔</b>, <b>모델 출처 표기</b>, <b>손상된 PDF는 알림 후 계속</b>을 넣었고, <b>폴더째 끌어다 놓는 GUI</b>(맥 앱 포함)를 만들었습니다. 지난번 시연에서 본 "계좌번호 상자가 앞 글자를 덮는" 결함도 원인을 찾아 고쳤습니다.</p>
+<p><span class="pill ok">검증 통과</span> 테스트 111개 통과(NER 포함 빌드) · 서식·린트 경고 0 · 라이선스 점검 통과(의존 크레이트 629개, GPL/AGPL/MuPDF 없음)</p>
+</div>
+
+<h2>결정이 필요한 것</h2>
+<p class="note">추천안을 임시로 채택해 계속 진행했습니다. 아래만 확인해 주시면 됩니다(바꾸는 방법은 각 줄에 적었습니다).</p>
+<table class="dec2"><tr><th>#</th><th>주제</th><th>지금 상태 / 추천</th><th>바꾸려면 · 확인할 것</th></tr><tr><td>1</td><td>앱 아이콘</td><td>임시 단색(남색)입니다. 실제 아이콘 시안을 정해 주세요.</td><td>디자인이 필요합니다. 바꾸는 것은 <code>tools/make_app.sh</code>의 아이콘 부분만 고치면 됩니다.</td></tr><tr><td>2</td><td>앱 서명·배포 방식</td><td>지금은 "임시 서명"이라 처음 열 때 맥에서 우클릭 → 열기가 필요합니다. Windows는 이 맥에서 "만들 수 있는지"만 확인했고 실제로 실행해 보지는 못했습니다.</td><td>다른 사람에게 나눠 줄 거라면 Apple 개발자 계정(공증)과 Windows 코드 서명이 필요합니다. 개인·내부용이면 지금 상태로 충분합니다.</td></tr><tr><td>3</td><td>배포 빌드에 AI 코드 포함 여부</td><td><b>추천: 포함.</b> 프로그램이 22MB 커집니다(23.5MB → 45.7MB). 모델 파일(57MB)은 따로 받으므로 AI를 안 쓰는 사람의 속도·메모리는 그대로입니다.</td><td>가벼운 설치가 더 중요하면 <code>--no-default-features</code>로 AI 코드를 뺀 빌드를 만듭니다(체크박스는 "포함되지 않음"으로 비활성).</td></tr><tr><td>4</td><td>손상된 쪽의 기본 처리</td><td><b>추천: 이미지로 바꿔 계속.</b> 글자 층이 사라지고, 못 읽은 뒷부분은 결과에서 빠집니다. 대신 쪽 전체를 못 읽은 경우엔 눈에 보이는 내용이 그대로 그림이 될 수 있어 "놓쳤을 수 있음" 경고를 반드시 남깁니다.</td><td>"그대로 두고 읽은 부분만 가림"을 기본으로 하는 것도 가능합니다(알림 창에서 매번 고를 수 있음).</td></tr><tr><td>5</td><td>명령행에서 손상 PDF</td><td><b>추천: 기본은 거부, <code>--allow-damaged</code>를 줘야 진행.</b> 스크립트가 모르는 사이에 놓친 결과를 만들지 않게 하려는 것입니다.</td><td>"경고만 내고 항상 진행"으로 바꾸는 것은 한 줄입니다.</td></tr><tr><td>6</td><td>이미지 변환 기본값</td><td>150dpi, "가린 부분이 있는 쪽만"이 기본입니다(켰을 때). 글자가 또렷하고 100쪽에 0.5MB 안팎(글자 위주 문서 기준).</td><td>문서 보관 목적이면 200~300dpi, 개인정보가 있는 문서 전체를 보내는 용도면 "모든 쪽"이 낫습니다.</td></tr><tr><td>7</td><td>렌더러(쪽을 그림으로 바꾸는 엔진)</td><td><b>추천: 지금의 hayro(순수 Rust, 설치할 것 없음).</b> 합성 문서와 맥이 만든 임베디드 한글 글꼴 PDF 1개로 확인했을 뿐, 실제 업무 문서를 폭넓게 시험하지는 못했습니다.</td><td><b>실제 문서 몇 개로 이미지 변환 결과를 눈으로 봐 주세요.</b> 모양이 이상하면 pdfium(품질은 더 좋을 것 같지만 별도 라이브러리를 함께 배포해야 함)으로 바꿉니다. 바꾸는 곳은 한 파일입니다.</td></tr><tr><td>8</td><td>모델·데이터 출처 표기 확인</td><td>모델 이름·라이선스(Apache-2.0)·베이스 모델·학습 데이터 2개(CC-BY-4.0)를 README·<code>model list</code>·내려받기 안내·정보 창·NOTICE에 같은 문구로 넣었습니다. 베이스 모델은 허깅페이스 카드에 라이선스가 적혀 있지 않아 GitHub의 Apache-2.0을 근거로 하고 그렇게 적었습니다. BCCard 데이터는 ai4privacy 원본에서 파생되어 원본 표시도 넣었습니다.</td><td>법적으로 안전한지는 제가 판단할 수 없습니다. 외부에 배포하실 거라면 한 번 확인해 주세요.</td></tr><tr><td>9</td><td>글자 정보 없는 PDF 대응 (가장 큰 실제 한계)</td><td>맥이 만든 PDF처럼 <b>글자의 유니코드 정보(ToUnicode)가 없는 한글 PDF는 이름·주소를 아예 찾지 못합니다</b>(주민번호·전화 같은 숫자는 찾음). 경고는 나오지만 결과에는 이름·주소가 그대로 남습니다.</td><td>해결은 OCR(그림에서 글자 읽기)입니다. 후보는 <code>docs/models.md</code>에 정리해 두었습니다. OCR을 다음 단계로 할지 정해 주세요.</td></tr><tr><td>10</td><td>GUI에 더 필요한 기능</td><td>지금은 미리보기(쪽 그림 보기)와 암호 PDF 입력이 없습니다. 탐지 목록(별표로 가림)으로 확인하고, 암호 PDF는 명령행의 <code>--password</code>를 쓰세요.</td><td>필요하면 우선순위를 알려 주세요.</td></tr><tr><td>11</td><td>이전 회차에서 계속 대기</td><td>프로젝트 라이선스 MIT(D17), 평가 세트가 작고 직접 만든 것이라 점수가 낙관적일 수 있음(D18), 모델 법무 확인.</td><td>바뀐 것 없음.</td></tr></table>
+
+<h2>이번에 한 것</h2>
+<div class="card">
+<ul>
+<li><b>결함 수정</b>: 글자 폭 정보(<code>W</code>)는 "글자 모양 번호(CID)" 기준인데, 한글 PDF의 영문·숫자는 번호가 코드와 달라서 폭을 잘못 읽고 있었습니다. 고치고 시험을 넣었습니다(고치기 전 코드에서는 시험이 실패함을 확인). 시연 그림에서 "국민은행"이 온전하고 상자는 번호만 덮습니다.</li>
+<li><b>이미지로 강제 변환</b>(기본 끔): 가림이 끝난 쪽을 그림으로 바꿔 글꼴·글자 층·그림 속 내용 모양까지 남지 않게 합니다. 결과 파일에 글꼴·글자 정보가 없음을 시험으로 확인합니다. 100쪽 문서 변환 0.64초, 결과 0.5MB.</li>
+<li><b>손상된 PDF</b>: 읽을 수 있는 부분은 가리고, 못 읽은 부분 목록과 <b>"놓쳤을 수 있음"</b> 경고를 결과에 남깁니다. <b>이 작업 중에 지난번부터 있던 구멍을 찾았습니다</b>: 압축이 중간에 깨진 파일을 라이브러리가 오류 없이 앞부분만 읽어, 개인정보를 놓친 채 "정상"으로 끝나던 문제입니다. 이제 끝까지 풀리는지 직접 확인합니다.</li>
+<li><b>AI 인식 기본 끔 / 모델 출처 표기</b>: 모델이 없어도 모든 기능이 동작합니다(시험으로 확인). 체크하면 출처 안내와 "모델 내려받기" 버튼이 나오고, 그 버튼만 인터넷을 씁니다.</li>
+<li><b>GUI</b>: 폴더·파일 열기, 창에 끌어다 놓기, 목록(이름·쪽 수·상태·탐지 종류), 탐지 목록과 항목별 제외, 옵션, 모두 검사/가리기/취소, 진행 막대, 손상 알림 창, 정보 창. 원본은 절대 덮어쓰지 않습니다. 맥 앱: <code>dist/꼬리가림.app</code>(45MB, 임시 아이콘).</li>
+</ul>
+</div>
+
+<h2>화면</h2>
+<div class="shots"><figure><img src="../screenshots/01-목록과-옵션.png" alt="폴더째 불러와 검사한 목록과 옵션"><figcaption>폴더째 불러와 검사한 목록과 옵션</figcaption></figure><figure><img src="../screenshots/02-탐지-목록과-제외.png" alt="탐지 목록(별표로 가림)과 항목별 제외"><figcaption>탐지 목록(별표로 가림)과 항목별 제외</figcaption></figure><figure><img src="../screenshots/03-손상-PDF-알림.png" alt="손상된 PDF: 경고와 "계속할까요?" 알림"><figcaption>손상된 PDF: 경고와 "계속할까요?" 알림</figcaption></figure><figure><img src="../screenshots/04-정보-모델-출처.png" alt="정보 창: 모델·데이터·글꼴 출처"><figcaption>정보 창: 모델·데이터·글꼴 출처</figcaption></figure><figure><img src="../screenshots/05-이미지-변환-결과.png" alt="이미지로 강제 변환을 켠 결과"><figcaption>이미지로 강제 변환을 켠 결과</figcaption></figure><figure><img src="../screenshots/06-AI-인식-모델-없음.png" alt="AI 인식을 켰는데 모델이 없을 때"><figcaption>AI 인식을 켰는데 모델이 없을 때</figcaption></figure></div>
+
+<h2>측정한 것</h2>
+<table><tr><th>항목</th><th>값</th></tr>
+<tr><td>테스트</td><td class="n">111개 통과, 실패 0 (규칙만 빌드 110, GUI 가벼운 빌드 13)</td></tr>
+<tr><td>프로그램 크기(릴리스)</td><td class="n">GUI 45.7MB(AI 코드 포함) / 23.5MB(제외), 명령행 10.7MB, 맥 앱 45MB</td></tr>
+<tr><td>이미지 변환 100쪽(150dpi)</td><td class="n">0.64초, 최대 메모리 32MB (독립 리뷰가 지적했을 때는 약 900MB였음)</td></tr>
+<tr><td>Windows</td><td class="n">이 맥에서 <code>cargo check</code> 통과(GUI·명령행). <b>실행은 못 해 봄</b></td></tr>
+<tr><td>실제 PDF 확인</td><td class="n">맥이 만든 한글 PDF(AppleSDGothicNeo 임베디드)로 이미지 변환 품질 확인 → 양호. 단, 이 PDF에서 이름·주소는 못 찾음(결정 9)</td></tr>
+</table>
+
+<h2>독립 점검(하위 에이전트 1개, 읽기 전용)</h2>
+<p class="note">새로 만든 코드를 따로 검토시켜 15건을 받았고 14건을 고쳤습니다(1건은 의도). 대표적인 것만 적습니다.</p>
+<table><tr><th>심각도</th><th>지적</th><th>조치</th></tr><tr><td>높음</td><td>쪽 밖 스트림(안 쓰이는 폼 등)이 일부 손상되어도 알리지 않아, 개인정보가 남은 채 "완료"로 보임</td><td>알리도록 고침 + 시험</td></tr><tr><td>높음</td><td>"모든 쪽 이미지 변환" 뒤에도 문서 공용 글꼴 정보·안 쓰이는 폼이 남음</td><td>모두 제거 + 시험</td></tr><tr><td>높음</td><td>이미지 변환이 쪽 수에 비례해 메모리를 씀(100쪽 약 900MB)</td><td>쪽마다 그리고 바로 압축 → 100쪽 최대 32MB로 측정</td></tr><tr><td>중간</td><td>확인 창이 떠 있는 동안 옵션을 바꾸거나 파일을 더하면 제외 표시가 어긋남 / 검사 뒤 파일이 바뀌어도 진행</td><td>입력 차단·창 닫기·파일 변경 감지 후 거부 + 시험</td></tr><tr><td>중간</td><td>AI 모델이 중간에 실패해도 파일 상태에 안 보임 / 이미지 변환 실패 경고가 6건에서 잘림 / 완료 파일 재처리</td><td>각각 고침 + 시험</td></tr><tr><td>낮음</td><td>임시 파일 이름 충돌, 모델 내려받기 시간 제한 없음, 반각 글꼴 폭, 아주 큰 쪽, 스레드 패닉</td><td>고침. 폴더 속 바로가기(심볼릭 링크)는 "따라가지 않음"이 의도라 화면 안내로 문서화</td></tr></table>
+<p class="note">점검자도 확인하지 못한 것: 렌더러 내부가 죽는 특수한 PDF, 4개 동시 처리의 대용량 부하.</p>
+
+<h2>지금 알고 있는 한계</h2>
+<div class="card"><ul>
+<li><b>글자 정보 없는 한글 PDF의 이름·주소</b>는 찾지 못합니다(결정 9).</li>
+<li>줄 간격이 아주 촘촘한 문서에서는 가림 상자가 이웃 줄 글자를 조금 덮을 수 있습니다(가리는 쪽으로만 틀림).</li>
+<li>이미지로 바꾼 쪽은 글자 선택·검색·링크가 사라집니다. 감지하지 못한 개인정보는 그림에 그대로 남습니다.</li>
+<li>손상된 쪽을 "이미지로 바꿔 계속"해도, 쪽 전체를 못 읽은 경우엔 눈에 보이는 내용이 가려지지 않을 수 있어 사람이 확인해야 합니다.</li>
+<li>GUI에는 쪽 미리보기와 암호 PDF 입력이 없고, 폴더 속 바로가기는 따라가지 않습니다.</li>
+</ul></div>
+<p class="note">자세한 근거와 되돌리는 방법: <code>docs/decisions.md</code> D20~D28, 진행 기록 <code>docs/progress.md</code>.</p>
+</main></body></html>

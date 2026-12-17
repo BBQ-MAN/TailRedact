@@ -1,0 +1,52 @@
+꼬리가림 (TailRedact) — 고지 사항(NOTICE)
+
+이 프로젝트의 코드는 MIT 라이선스입니다(LICENSE). 아래는 함께 배포되거나, 사용자가 내려받아 쓰는 제3자 자료의 출처와 라이선스입니다.
+의존 크레이트 전체 목록과 라이선스는 THIRD_PARTY_LICENSES.txt 에 있습니다(tools/gen_third_party.py 로 다시 만듭니다).
+
+────────────────────────────────────────────────────────────
+1. AI 인식 모델 (이 프로그램에 포함되지 않음 — 사용자가 직접 내려받을 때만 사용)
+────────────────────────────────────────────────────────────
+GUI의 "모델 내려받기" 버튼 또는 `tailredact model download` 를 실행했을 때만 아래 출처에서 받습니다.
+받는 파일은 고정 리비전(1e75c01e707232401883cf364151bbe2e560c708)의 model.onnx, tokenizer.json, config.json 이며 SHA256을 검증합니다.
+
+  모델 이름   : atonlee/koelectra-ko-pii-ner
+  출처        : https://huggingface.co/atonlee/koelectra-ko-pii-ner
+  모델 라이선스: Apache-2.0 (모델 카드 기준)
+  베이스 모델 : monologg/koelectra-small-v3-discriminator (KoELECTRA-small-v3)
+               https://github.com/monologg/KoELECTRA — Apache-2.0
+               (라이선스는 GitHub 저장소의 LICENSE 기준이며, 허깅페이스 모델 카드에는 라이선스 표기가 없습니다)
+  학습 데이터 : (모델 카드에 명시된 2개. 둘 다 CC-BY-4.0 — 저작자 표시 필요)
+    1) BCCard/pii-masking-openpii-finance
+       https://huggingface.co/datasets/BCCard/pii-masking-openpii-finance
+       라이선스 CC-BY-4.0. 현재 데이터셋 이름은 BCCard/privacy-filter-openpii-masking 이며,
+       ai4privacy/pii-masking-openpii-1.5m (CC-BY-4.0)에서 파생되어 ai4privacy에 대한 저작자 표시도 필요합니다.
+    2) townboy/korean-pii-dataset
+       https://huggingface.co/datasets/townboy/korean-pii-dataset
+       라이선스 CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+CC-BY-4.0 저작자 표시: 위 데이터셋의 저작자(BCCard, townboy, ai4privacy)와 데이터셋 이름·링크·라이선스를 밝힙니다.
+이 프로그램은 데이터셋을 포함하거나 재배포하지 않으며, 모델 가중치도 포함하지 않습니다.
+
+────────────────────────────────────────────────────────────
+2. 글꼴
+────────────────────────────────────────────────────────────
+- 나눔고딕 Regular (crates/pdf/assets/NanumGothic-Regular.ttf, 수정하지 않은 원본)
+  Copyright (c) 2010, NHN Corporation (http://www.nhncorp.com), with Reserved Font Name Nanum, Naver Nanum, NanumGothic, ...
+  SIL Open Font License, Version 1.1 — 전문: crates/pdf/assets/OFL-NanumGothic.txt
+  출처: https://github.com/google/fonts/tree/main/ofl/nanumgothic
+  GUI 화면 표시와, 글꼴이 PDF에 들어 있지 않은 한글을 이미지로 바꿀 때 사용합니다.
+- egui 기본 글꼴 (epaint_default_fonts; (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0):
+  Ubuntu-Light(Ubuntu Font Licence 1.0), Hack(MIT), Noto Emoji(OFL-1.1), emoji-icon-font(MIT) 등.
+- hayro가 PDF 표준 14 글꼴 대체용으로 내장한 Foxit 글꼴(PDFium 출처, BSD 계열): Copyright 2014 PDFium Authors /
+  Foxit Software Inc. — hayro-font 크레이트의 assets/LICENSE_FOXIT.
+- hayro가 내장한 ICC 색 프로파일 CGATS001Compat-v2-micro: CC0-1.0.
+
+────────────────────────────────────────────────────────────
+3. 주요 오픈소스 구성요소 (모두 퍼미시브 라이선스; GPL/AGPL/MuPDF 계열 없음)
+────────────────────────────────────────────────────────────
+- lopdf (MIT) — PDF 읽기·쓰기
+- hayro, hayro-*, vello_cpu (Apache-2.0 OR MIT) — 순수 Rust PDF 렌더러(쪽을 이미지로 바꿀 때)
+- tract (Apache-2.0 OR MIT) — 순수 Rust ONNX 추론, tokenizers (Apache-2.0) — 토큰화
+- egui, eframe, egui_extras (MIT OR Apache-2.0) — GUI, rfd (MIT) — 파일 선택 창
+- ureq (MIT OR Apache-2.0) — 모델 내려받기에만 쓰는 HTTP 클라이언트(ner 크레이트의 download 기능)
+- clap, serde, anyhow, thiserror, flate2 등

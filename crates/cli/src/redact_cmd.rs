@@ -175,15 +175,10 @@ fn process(
     Ok(o.residual)
 }
 
-/// 임시 파일에 쓰고 이름을 바꿔 중간 상태 파일이 남지 않게 한다.
+/// 임시 파일에 쓰고 이름을 바꿔 중간 상태 파일이 남지 않게 한다(기존 파일·링크를 따라가지 않음).
 fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = path.with_extension("pdf.tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("쓸 수 없음: {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("저장 실패: {}", path.display()))?;
-    Ok(())
+    tailredact_pdf::job::write_atomic(path, data)
+        .with_context(|| format!("저장 실패: {}", path.display()))
 }
 
 pub fn run(a: RedactArgs) -> Result<ExitCode> {

@@ -22,3 +22,26 @@
 
 ## 독립 보안 점검 및 조치 — 완료
 - 하위 에이전트(sonnet, 읽기 전용) 점검 15건 → 결정 D19의 표대로 조치, 회귀 시험 추가(`crates/pdf/tests/hardening.rs` 9개 + font 단위 3개).
+
+# 2회차 (2026-12-17): 사용자 결정 반영 + GUI
+
+## FIX 계좌 가림 상자 어긋남 — 완료
+- 원인: CID 폭 `W`를 글자 코드로 조회(UCS2 CMap의 ASCII는 CID 1~95). 수정·회귀 시험·시연 이미지 재생성(D26).
+
+## 이미지 강제 변환 — 완료 (기본 끔, D20)
+- `crates/pdf/src/raster.rs`(hayro + 내장 나눔고딕), CLI `--rasterize [findings|all] --dpi`, GUI 체크박스. 결과에 글꼴·글자 층 없음을 시험으로 단언.
+
+## 손상 PDF — 완료 (D23)
+- 관대 해석 + `damaged` 보고 + 정책(이미지/그대로) + "놓쳤을 수 있음" 경고. **깨진 압축 스트림이 오류 없이 잘리던 1회차부터의 구멍도 수정.**
+
+## 모델 출처 표기 — 완료 (D22) / AI 인식 기본 끔 — 완료 (D21)
+- 출처 문구 한 곳(`ModelSpec::attribution`)에서 README·`model list`·내려받기 안내·GUI 정보 창·NOTICE로. 내려받기 코드는 `tailredact-ner`의 `download` 기능으로 이전해 CLI·GUI가 공유.
+
+## GUI — 완료 (D24, D25)
+- `crates/gui`(egui/eframe): 폴더·파일 열기, 끌어다 놓기, 목록 표, 탐지 목록과 항목 제외, 옵션, 모두 검사/가리기/취소, 진행 막대, 손상 알림 창, 정보 창. 화면 캡처 6장(`docs/screenshots/`, 오프스크린), `tools/make_app.sh`(.app), Windows는 `cargo check`까지.
+
+## 독립 코드 리뷰와 조치 — 완료 (D27)
+- 15건 중 14건 조치(1건은 의도로 문서화), 회귀 시험 추가.
+
+## 테스트 수
+- `./verify.sh` 통과. 테스트 111개(NER 포함 빌드 기준; 규칙만 빌드 110개, GUI 가벼운 빌드 13개). 이미지 변환 100쪽: 0.64초, 최대 메모리 32MB(리뷰 지적 때 수정 전 904MB).

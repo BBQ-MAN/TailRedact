@@ -6,6 +6,7 @@ use crate::NerError;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// 진행 상황 알림.
 pub enum Progress<'a> {
@@ -41,28 +42,42 @@ pub fn download(
         }
         on(Progress::Start(f.local, i + 1, total));
         let part = dest.with_extension("part");
-        let mut resp = ureq::get(&url(spec, f))
+        // 응답이 오지 않는 서버 앞에서 무기한 기다리지 않도록 시간 제한을 둔다.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(60)))
+            .build()
+            .into();
+        let mut resp = agent
+            .get(&url(spec, f))
             .call()
             .map_err(|x| e(format!("내려받기 실패: {}: {x}", f.remote)))?;
         let mut reader = resp.body_mut().as_reader().take(MAX_FILE);
         let mut out = std::fs::File::create(&part).map_err(e)?;
         let mut buf = vec![0u8; 1 << 16];
         let mut got = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                drop(out);
-                let _ = std::fs::remove_file(&part);
-                return Err(e("취소했습니다"));
+        // 중간에 어떤 오류로 끝나도 받던 파일은 남기지 않는다.
+        let mut copy = || -> Result<(), NerError> {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(e("취소했습니다"));
+                }
+                let n = reader.read(&mut buf).map_err(e)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                out.write_all(&buf[..n]).map_err(e)?;
+                got += n as u64;
+                on(Progress::Bytes(got));
             }
-            let n = reader.read(&mut buf).map_err(e)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).map_err(e)?;
-            got += n as u64;
-            on(Progress::Bytes(got));
-        }
+        };
+        let r = copy();
         drop(out);
+        if let Err(x) = r {
+            let _ = std::fs::remove_file(&part);
+            return Err(x);
+        }
         let sum = sha256_file(&part).map_err(e)?;
         if sum != f.sha256 {
             let _ = std::fs::remove_file(&part);

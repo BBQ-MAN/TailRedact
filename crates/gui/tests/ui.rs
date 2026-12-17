@@ -147,3 +147,77 @@ fn damaged_file_gets_warning_and_confirmation_before_redacting() {
         "원본은 그대로"
     );
 }
+
+fn wait_idle(h: &mut Harness<'_, Option<App>>) {
+    let t = std::time::Instant::now();
+    loop {
+        h.step();
+        if !h.state().as_ref().unwrap().is_busy() || t.elapsed().as_secs() > 30 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn done_files_are_not_rescanned_or_reprocessed_by_later_clicks() {
+    let d = std::env::temp_dir().join(format!("tr-ui-done-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("정상.pdf");
+    std::fs::write(
+        &f,
+        make_pdf(
+            &[show_cid("F1", 12.0, 72.0, 700.0, "전화 010-1234-5678")],
+            &Opts::default(),
+        ),
+    )
+    .unwrap();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().add_paths(vec![f.clone()]);
+    h.state_mut().as_mut().unwrap().start_redact(&ctx); // 검사 없이 바로 가리기: 자동 검사 뒤 이어서 가림
+    wait_idle(&mut h);
+    assert!(d.join("정상.가림.pdf").exists());
+    assert!(h.query_all_by_label_contains("완료").next().is_some());
+    // 다시 누르면: 완료 파일은 건드리지 않는다(새 (2) 파일이 생기지 않음)
+    h.state_mut().as_mut().unwrap().start_scan(&ctx);
+    h.state_mut().as_mut().unwrap().start_redact(&ctx);
+    wait_idle(&mut h);
+    assert!(
+        !d.join("정상.가림 (2).pdf").exists(),
+        "완료 파일을 다시 처리함"
+    );
+    assert!(h.query_all_by_label_contains("완료").next().is_some());
+}
+
+#[test]
+fn adding_files_closes_the_damaged_dialog() {
+    let d = std::env::temp_dir().join(format!("tr-ui-dlg-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let bad = d.join("손상2.pdf");
+    let p = show_cid("F1", 12.0, 72.0, 700.0, "전화 010-1234-5678") + "(unterminated ";
+    std::fs::write(&bad, make_pdf(&[p], &Opts::default())).unwrap();
+    let other = d.join("다른.pdf");
+    std::fs::write(
+        &other,
+        make_pdf(
+            &[show_cid("F1", 12.0, 72.0, 700.0, "메모")],
+            &Opts::default(),
+        ),
+    )
+    .unwrap();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().add_paths(vec![bad]);
+    h.state_mut().as_mut().unwrap().start_scan(&ctx);
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().start_redact(&ctx);
+    h.run_steps(3);
+    h.get_by_label("그대로 계속(읽은 부분만 가림)");
+    // 확인 창이 떠 있는 동안 목록이 바뀌면(끌어다 놓기) 창은 닫히고, 선택하지 않은 채 가리기가 진행되지 않는다
+    h.state_mut().as_mut().unwrap().add_paths(vec![other]);
+    h.run_steps(3);
+    assert!(h.query_by_label("그대로 계속(읽은 부분만 가림)").is_none());
+    assert!(!d.join("손상2.가림.pdf").exists());
+}

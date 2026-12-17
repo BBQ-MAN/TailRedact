@@ -113,8 +113,9 @@ impl GuiDetector {
         })
     }
 
-    pub fn take_error(&self) -> Option<String> {
-        self.err.lock().ok().and_then(|mut e| e.take())
+    /// NER 오류(한 번 나면 계속 유지한다: 이후 파일들도 규칙만으로 처리된 것이므로 모두 실패로 본다).
+    pub fn error(&self) -> Option<String> {
+        self.err.lock().ok().and_then(|e| e.clone())
     }
 }
 
@@ -130,8 +131,13 @@ impl Detector for GuiDetector {
             return match r {
                 Ok(found) => tailredact_ner::merge(rules, found, &self.cfg),
                 Err(e) => {
-                    if let Ok(mut g) = self.err.lock() {
-                        g.get_or_insert(e);
+                    match self.err.lock() {
+                        Ok(mut g) => {
+                            g.get_or_insert(e);
+                        }
+                        Err(p) => {
+                            p.into_inner().get_or_insert(e);
+                        }
                     }
                     rules
                 }
@@ -189,6 +195,8 @@ pub struct FindingRow {
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanData {
+    /// 검사 때 파일의 (크기, 수정 시각). 가리기 직전에 같은지 확인한다(검사 뒤 파일이 바뀌면 탐지 번호가 어긋난다).
+    pub stamp: Option<(u64, Option<std::time::SystemTime>)>,
     pub pages: usize,
     pub rows: Vec<FindingRow>,
     pub warnings: Vec<Warning>,
@@ -201,6 +209,8 @@ pub struct DoneInfo {
     pub glyphs: usize,
     pub rects: usize,
     pub rasterized: usize,
+    /// 이미지로 바꾸지 못한 쪽 수(그 쪽은 텍스트 가림 상태 또는 원래 모양으로 남음).
+    pub raster_failed: usize,
     pub residual: usize,
     pub warnings: Vec<Warning>,
     pub missed_pages: Vec<u32>,
@@ -254,6 +264,8 @@ impl Entry {
                     "완료 · 재검사 잔존(확인 필요)".into()
                 } else if d.is_some_and(|d| !d.missed_pages.is_empty()) {
                     "완료 · 손상 경고(놓쳤을 수 있음)".into()
+                } else if d.is_some_and(|d| d.raster_failed > 0) {
+                    "완료 · 이미지 변환 일부 실패".into()
                 } else {
                     "완료".into()
                 }
@@ -347,7 +359,8 @@ impl Library {
     pub fn invalidate_scans(&mut self) -> usize {
         let mut n = 0;
         for e in &mut self.entries {
-            if e.scan.is_some() && !matches!(e.status, Status::Scanning | Status::Redacting) {
+            // 이미 가리기를 마친(Done) 파일은 그대로 둔다: 결과 기록을 지우면 같은 파일을 다시 가려 (2)가 늘어난다.
+            if e.scan.is_some() && e.status == Status::Scanned {
                 e.scan = None;
                 e.done = None;
                 e.status = Status::Waiting;
@@ -445,10 +458,23 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         .unwrap_or_else(|_| Err("내부 오류(패닉): 이 파일은 처리하지 못했습니다".into()))
 }
 
+fn stamp_of(p: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    std::fs::metadata(p)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
 fn scan_one(path: &Path, det: &GuiDetector, o: &Options) -> Result<ScanData, String> {
+    let stamp = stamp_of(path);
     let bytes = std::fs::read(path).map_err(|e| format!("읽을 수 없음: {e}"))?;
     let rep = job::inspect(&bytes, det, &o.job(DamagedPolicy::Keep)).map_err(|e| e.to_string())?;
+    if let Some(e) = det.error() {
+        return Err(format!(
+            "AI 인식 오류: {e} (결과를 신뢰할 수 없어 이 파일을 실패로 처리했습니다)"
+        ));
+    }
     Ok(ScanData {
+        stamp,
         pages: rep.pages,
         rows: rep
             .findings
@@ -466,16 +492,24 @@ fn redact_one(
     o: &Options,
     policy: DamagedPolicy,
 ) -> Result<DoneInfo, String> {
+    // 검사한 뒤 파일이 바뀌었으면 탐지 번호(제외 표시)가 어긋나므로 진행하지 않는다.
+    if let Some(s) = t.entry.scan.as_ref().and_then(|s| s.stamp) {
+        if stamp_of(&t.entry.path) != Some(s) {
+            return Err("검사한 뒤 파일이 바뀌었습니다. 다시 검사하세요".into());
+        }
+    }
     let bytes = std::fs::read(&t.entry.path).map_err(|e| format!("읽을 수 없음: {e}"))?;
     let out = job::redact(&bytes, det, &o.job(policy), &Selection::Auto, &t.exclude)
         .map_err(|e| e.to_string())?;
+    if let Some(e) = det.error() {
+        return Err(format!(
+            "AI 인식 오류: {e} (결과를 신뢰할 수 없어 저장하지 않았습니다)"
+        ));
+    }
     // 새 이름 자리를 확보한 뒤 임시 파일에 써서 바꿔 넣는다(원본·기존 파일은 절대 덮어쓰지 않음).
     let want = out_candidate(&t.entry, &o.output);
     let dest = claim_unique(&want).map_err(|e| format!("저장 위치를 만들 수 없음: {e}"))?;
-    let tmp = dest.with_extension("pdf.tmp");
-    let wr = std::fs::write(&tmp, &out.bytes).and_then(|()| std::fs::rename(&tmp, &dest));
-    if let Err(e) = wr {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = job::write_atomic(&dest, &out.bytes) {
         let _ = std::fs::remove_file(&dest);
         return Err(format!("저장 실패: {e}"));
     }
@@ -484,6 +518,7 @@ fn redact_one(
         glyphs: out.glyphs_removed,
         rects: out.rects_drawn,
         rasterized: out.rasterized.len(),
+        raster_failed: out.raster_failed.len(),
         residual: out.residual,
         missed_pages: out.possibly_missed().into_iter().collect(),
         warnings: out.warnings,
@@ -515,8 +550,8 @@ fn finish(
     repaint: &(impl Fn() + ?Sized),
 ) {
     let error = det
-        .take_error()
-        .map(|e| format!("AI 인식 오류: {e} (결과를 신뢰하지 마세요)"));
+        .error()
+        .map(|e| format!("AI 인식 오류: {e} (영향받은 파일은 실패로 표시했습니다)"));
     let _ = tx.send(Msg::RunEnded {
         cancelled: cancel.load(Ordering::Relaxed),
         error,
@@ -532,6 +567,24 @@ fn fail(tx: &mpsc::Sender<Msg>, repaint: &(impl Fn() + ?Sized), e: String) {
     repaint();
 }
 
+/// 스레드 본문 전체를 패닉에서 지킨다: 패닉해도 `RunEnded`를 보내 화면이 영원히 "작업 중"으로 남지 않게 한다.
+fn spawn_guarded(
+    tx: mpsc::Sender<Msg>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+    body: impl FnOnce(&mpsc::Sender<Msg>, &(dyn Fn() + Send + Sync)) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&tx, &*repaint)));
+        if r.is_err() {
+            fail(
+                &tx,
+                &*repaint,
+                "내부 오류(패닉): 작업이 중단되었습니다".into(),
+            );
+        }
+    });
+}
+
 /// 검사를 별도 스레드들에서 실행한다. 결과는 `tx`로 보내고 화면은 `repaint`로 깨운다.
 pub fn spawn_scan(
     tasks: Vec<ScanTask>,
@@ -540,17 +593,17 @@ pub fn spawn_scan(
     cancel: Arc<AtomicBool>,
     repaint: impl Fn() + Send + Sync + 'static,
 ) {
-    std::thread::spawn(move || {
+    spawn_guarded(tx, Arc::new(repaint), move |tx, repaint| {
         let det = match GuiDetector::new(&o) {
             Ok(d) => d,
-            Err(e) => return fail(&tx, &repaint, e),
+            Err(e) => return fail(tx, repaint, e),
         };
         run_pool(tasks, &cancel, |t| {
             let r = guarded(|| scan_one(&t.path, &det, &o));
             let _ = tx.send(Msg::Scanned(t.id, r));
             repaint();
         });
-        finish(&det, &cancel, &tx, &repaint);
+        finish(&det, &cancel, tx, repaint);
     });
 }
 
@@ -562,17 +615,17 @@ pub fn spawn_redact(
     cancel: Arc<AtomicBool>,
     repaint: impl Fn() + Send + Sync + 'static,
 ) {
-    std::thread::spawn(move || {
+    spawn_guarded(tx, Arc::new(repaint), move |tx, repaint| {
         let det = match GuiDetector::new(&o) {
             Ok(d) => d,
-            Err(e) => return fail(&tx, &repaint, e),
+            Err(e) => return fail(tx, repaint, e),
         };
         run_pool(tasks, &cancel, |t| {
             let r = guarded(|| redact_one(&t, &det, &o, policy));
             let _ = tx.send(Msg::Redacted(t.entry.id, r));
             repaint();
         });
-        finish(&det, &cancel, &tx, &repaint);
+        finish(&det, &cancel, tx, repaint);
     });
 }
 
@@ -822,6 +875,108 @@ mod tests {
             .unwrap();
         assert_eq!(done.rasterized, 1);
         assert_eq!(done.missed_pages, vec![1], "놓쳤을 수 있음 표시");
+    }
+
+    #[test]
+    fn file_changed_after_scan_is_refused_so_exclusions_cannot_misapply() {
+        let d = tmpdir("changed");
+        let f = d.join("a.pdf");
+        write_pdf(&f, "전화 010-1234-5678");
+        let mut lib = Library::default();
+        lib.add_paths(std::slice::from_ref(&f));
+        let o = Options::default();
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        spawn_scan(
+            vec![ScanTask {
+                id: 0,
+                path: f.clone(),
+            }],
+            o.clone(),
+            tx.clone(),
+            cancel.clone(),
+            || {},
+        );
+        let scan = drain(&rx)
+            .into_iter()
+            .find_map(|m| {
+                if let Msg::Scanned(_, r) = m {
+                    r.ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        // 검사 뒤에 파일이 바뀐다(다른 내용)
+        write_pdf(&f, "전화 010-9999-8888 그리고 메일 a@example.com");
+        let mut e = lib.entries[0].clone();
+        e.scan = Some(scan);
+        spawn_redact(
+            vec![RedactTask {
+                entry: e,
+                exclude: BTreeSet::new(),
+            }],
+            o,
+            DamagedPolicy::Refuse,
+            tx,
+            cancel,
+            || {},
+        );
+        let r = drain(&rx)
+            .into_iter()
+            .find_map(|m| {
+                if let Msg::Redacted(_, r) = m {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(r.unwrap_err().contains("바뀌었"));
+        assert!(!d.join("a.가림.pdf").exists());
+    }
+
+    /// 모델이 내려받아져 있을 때만 실제로 시험한다(없으면 건너뜀: 모델이 없어도 앱은 동작해야 하므로 그 경로는 다른 시험이 본다).
+    #[cfg(feature = "ner")]
+    #[test]
+    fn ai_recognition_finds_unlabeled_name_across_worker_threads() {
+        if !model_ready() {
+            eprintln!("(모델 없음: 건너뜀)");
+            return;
+        }
+        let d = tmpdir("ai");
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let f = d.join(format!("n{i}.pdf"));
+            write_pdf(&f, "어제 김민준 씨한테 연락해서 일정을 확인했다");
+            ids.push(f);
+        }
+        let o = Options {
+            ai: true,
+            ..Options::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let tasks = ids
+            .iter()
+            .enumerate()
+            .map(|(id, p)| ScanTask {
+                id,
+                path: p.clone(),
+            })
+            .collect();
+        spawn_scan(tasks, o, tx, Arc::new(AtomicBool::new(false)), || {});
+        let mut hits = 0;
+        for m in drain(&rx) {
+            match m {
+                Msg::Scanned(_, r) => {
+                    let s = r.unwrap();
+                    hits += s.rows.iter().filter(|r| r.f.kind == Kind::Name).count();
+                }
+                Msg::RunEnded { error, .. } => assert!(error.is_none(), "{error:?}"),
+                Msg::Redacted(..) => {}
+            }
+        }
+        assert_eq!(hits, 6, "6개 파일 모두에서 이름을 찾아야 함");
     }
 
     #[test]

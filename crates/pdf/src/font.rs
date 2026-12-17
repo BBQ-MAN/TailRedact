@@ -319,7 +319,8 @@ impl Font {
                     f.ucs2 = n.contains("UCS2") || n.contains("UTF16");
                     f.mixed_uhc = n.contains("UHC") || n.starts_with("KSC");
                     f.vertical = n.ends_with("-V");
-                    f.ascii_cid_shift = n.starts_with("Uni") && f.ucs2;
+                    // HW(반각) 변형은 ASCII가 다른 CID 구간이라 옮기지 않는다.
+                    f.ascii_cid_shift = n.starts_with("Uni") && f.ucs2 && !n.contains("HW");
                 }
                 Ok(Object::Stream(s)) => {
                     if let Ok(b) = s.decompressed_content_with_limit(CAP) {

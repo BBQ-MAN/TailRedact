@@ -1,10 +1,10 @@
-# 꼬리가림 (TailRedact, 잠정 이름)
+# 꼬리가림 (TailRedact)
 
-PDF에서 한국 개인정보를 **찾아서 진짜로 지우는** 명령행 도구입니다. Rust로 만들었고, 동적 라이브러리나 외부 프로그램이 필요 없습니다.
+PDF에서 한국 개인정보를 **찾아서 진짜로 지우는** 도구입니다. 명령행(`tailredact`)과 **폴더째 끌어다 놓는 GUI**(`tailredact-gui`)가 있습니다. Rust로 만들었고, 동적 라이브러리나 외부 프로그램이 필요 없습니다.
 
 > **핵심 약속: 검은 상자만 덮지 않습니다.** 가린 글자는 PDF 내용 스트림에서 *글자 코드째로 제거*되고(뒤따르는 글자는 제자리), 그 위에 검은 상자가 얹힙니다. 결과 파일은 전체를 다시 써서 증분 저장의 옛 버전도 남지 않으며, 만든 직후 같은 쪽을 다시 해석해 "남은 글자가 없는지" 스스로 검사합니다.
 
-개인정보는 기기 밖으로 나가지 않습니다. 네트워크에 접속하는 명령은 **`tailredact model download` 하나뿐**이고(NER 모델 파일 받기), 문서 내용은 어디에도 보내지 않습니다.
+개인정보는 기기 밖으로 나가지 않습니다. 네트워크에 접속하는 곳은 **AI 인식 모델 내려받기(GUI의 "모델 내려받기" 버튼 또는 `tailredact model download`) 하나뿐**이고, 문서 내용은 어디에도 보내지 않습니다. **AI 인식은 기본 꺼져 있어** 모델이 없거나 느린 컴퓨터에서도 모든 기능이 동작합니다.
 
 ## 빠른 시작
 
@@ -18,6 +18,41 @@ $T scan 서류.pdf                      # 무엇이 어디에 있는지 보고(�
 $T scan 서류.pdf --json > 검토.json   # JSON 보고(검토 파일로 사용)
 $T redact 서류.pdf -o 서류.가림.pdf    # 글자 제거 + 검은 상자 + 메타데이터 정리 + 재검사
 ```
+
+## GUI로 쓰기 (`tailredact-gui`)
+
+```bash
+cargo run --release -p tailredact-gui          # 개발 중 실행
+tools/make_app.sh                              # macOS 앱 번들 → dist/꼬리가림.app (임시 아이콘·임시 서명)
+cargo build --release -p tailredact-gui --no-default-features   # AI 인식 코드를 뺀 가벼운 빌드
+```
+
+1. **PDF 파일이나 폴더를 창에 끌어다 놓거나**(파일·폴더 모두, 하위 폴더 포함) 위의 **폴더 열기 / 파일 열기**를 누릅니다. 목록에 파일 이름·쪽 수·크기·상태·탐지 종류가 보입니다.
+2. **모두 검사**: 파일을 열어 개인정보를 찾습니다(상태 "탐지 N건"). 행을 누르면 아래에 탐지 목록이 나오고(내용은 별표로 가림), **가리지 않을 항목은 체크를 해제**합니다.
+3. **모두 가리기**: 체크된 항목을 글자째 지우고 `이름.가림.pdf`로 저장합니다(검사하지 않은 파일은 먼저 자동 검사). **원본은 절대 덮어쓰지 않으며** 같은 이름이 있으면 ` (2)`를 붙입니다. 진행 막대·**취소** 버튼이 있고, 파일은 코어 수만큼(최대 4개) 병렬 처리합니다.
+4. 손상된 PDF는 목록에 ▲ 표시와 "손상 경고"가 뜨고, 가리기 전에 **"일부를 읽지 못했습니다. 계속할까요?"** 알림 창이 나옵니다. 계속하면 읽은 부분만 가리고 결과에 "놓쳤을 수 있음" 경고를 남깁니다(아래 "손상된 PDF").
+
+| 옵션(왼쪽 패널) | 기본 | 뜻 |
+|---|---|---|
+| 이미지로 강제 변환 | **해제** | 가린 뒤 쪽을 그림으로 바꿔 글꼴·글자 층·그림 속 내용이 남지 않게 함. 범위(가린 쪽만/모든 쪽)·해상도(100~300dpi, 기본 150) |
+| AI 인식(이름·주소) | **해제** | 작은 언어모델로 이름·주소·기관명을 찾음. 모델이 없으면 체크 시 출처 안내와 **"모델 내려받기" 버튼**이 나옴(그 버튼만 인터넷 사용) |
+| 메타데이터 정리 | 켬 | 문서 정보·XMP·썸네일·첨부·JavaScript 제거, 주석·북마크·양식 값 마스킹 |
+| 신뢰도 하한 | 0.50 | 낮추면 놓침이 줄고 오탐이 늚 |
+| 탐지 종류 | 전부 | 종류별 켜기/끄기 |
+| 저장 위치 | 원본 옆 | 원본 옆 `이름.가림.pdf` 또는 지정 폴더(폴더로 불러온 파일은 폴더 이름부터 상대 경로 보존) |
+
+옵션 중 탐지에 영향을 주는 것(종류·신뢰도·AI)을 바꾸면 이전 검사 결과를 지우고 다시 검사하게 합니다(낡은 제외 표시가 엉뚱한 항목에 적용되는 것을 막기 위해). 검사한 뒤 파일이 바뀌면 가리기를 거부합니다. 바로가기(심볼릭 링크)는 따라가지 않습니다. 비밀번호가 걸린 PDF는 GUI에서는 오류로 표시됩니다(CLI는 `--password`).
+
+### 주요 화면
+
+| | | |
+|---|---|---|
+| ![목록과 옵션](docs/screenshots/01-목록과-옵션.png) | ![탐지 목록과 제외](docs/screenshots/02-탐지-목록과-제외.png) | ![손상 PDF 알림](docs/screenshots/03-손상-PDF-알림.png) |
+| 1. 폴더째 불러와 검사한 목록과 옵션 | 2. 탐지 목록(별표로 가림)과 항목별 제외 체크 | 3. 손상된 PDF: 경고 표시와 "계속할까요?" 알림 |
+| ![정보와 모델 출처](docs/screenshots/04-정보-모델-출처.png) | ![이미지 변환 결과](docs/screenshots/05-이미지-변환-결과.png) | ![AI 인식 모델 없음](docs/screenshots/06-AI-인식-모델-없음.png) |
+| 4. 정보 창: 모델·데이터·글꼴 출처와 라이선스 | 5. 이미지로 강제 변환을 켜고 가린 결과 | 6. AI 인식을 켰지만 모델이 없을 때의 안내 |
+
+화면은 가짜 데이터로 `cargo run --release -p tailredact-gui --example screenshots`가 오프스크린으로 그린 것입니다(이 맥에서 화면 캡처가 되지 않을 수 있어 egui_kittest 사용).
 
 ### 사람이 검토하고 고치기 (`--review`)
 ```bash
@@ -38,10 +73,12 @@ $T redact 서류.pdf -o 서류.가림.pdf --review 검토.json
 | `--keep-metadata` `--keep-attachments` `--keep-annotations` `--keep-bookmarks` | 정리 단계 일부 끄기 |
 | `--password` | 암호 걸린 PDF 열기(출력은 암호 해제본) |
 | `--strict` | 경고가 하나라도 있으면 종료 코드 3(글자를 못 읽은 쪽, 지울 글자 없는 사각형 등) |
+| `--rasterize [findings\|all]` `--dpi 150` | **이미지로 강제 변환**(기본 끔): 가린 쪽(기본)/모든 쪽을 그림으로 바꿔 글꼴·글자 층을 없앰 |
+| `--allow-damaged` `--damaged-pages image\|keep` | 손상된 PDF를 읽은 만큼만 처리(기본은 거부). 손상된 쪽은 이미지로 바꿈(image, 기본) 또는 그대로(keep) |
 | `--force` | 이미 있는 출력 덮어쓰기(입력과 같은 파일은 거부) |
 | `--ner` | NER 사용(`--features ner` 빌드 + 모델 필요) |
 
-종료 코드: 0 정상 · 1 `scan --fail-if-found`에서 발견 · 2 오류 · 3 삭제 후 재검사에서 탐지 잔존(결과를 믿지 말 것) 또는 `--strict`에서 경고 발생.
+종료 코드: 0 정상 · 1 `scan --fail-if-found`에서 발견 · 2 오류(손상 PDF를 `--allow-damaged` 없이 만난 경우 포함) · 3 삭제 후 재검사에서 탐지 잔존(결과를 믿지 말 것) 또는 `--strict`에서 경고 발생.
 
 ## 감지하는 것
 
@@ -74,6 +111,11 @@ $T redact 서류.pdf -o 서류.가림.pdf --review 검토.json
 4. 검은 사각형을 얹고, **같은 쪽을 다시 해석해 사각형 안에 글자가 남았으면 오류**로 끝낸다.
 5. 정리: 문서 정보(Info), XMP, 쪽 썸네일, 첨부 파일, JavaScript, XFA 제거 / 주석·양식 값·북마크 제목·구조 트리의 탐지된 부분은 `*`로 바꿈(겉모양 스트림은 제거).
 6. 참조 없는 객체를 버리고 새 xref로 전체 저장 → 증분 저장으로 이전 버전이 파일에 남는 문제 없음.
+7. (옵션) **이미지로 강제 변환**: 가림이 끝난 쪽을 순수 Rust 렌더러(hayro)로 그려 쪽마다 그림 한 장짜리 쪽으로 바꿉니다. 글꼴 파일·글자 매핑·이미지 속 내용·주석·링크가 결과에 남지 않습니다. 대신 글자 선택·검색이 안 됩니다. 기본은 꺼짐(텍스트 가림만).
+
+### 손상된 PDF
+
+기본(CLI)은 해석 못 하는 부분이 있으면 **거부**합니다(개인정보를 놓친 채 "정상"으로 끝나는 것을 막기 위해). 사용자가 알고 진행하겠다고 하면(`--allow-damaged`, GUI의 알림 창) 읽을 수 있는 부분만 가리고, **쪽별로 못 읽은 부분 목록과 "개인정보를 놓쳤을 수 있음" 경고**를 결과에 남깁니다. 손상된 쪽은 기본으로 **이미지로 바꿉니다**(글자 층 제거; 못 읽은 뒷부분은 결과에서 빠짐). 쪽 전체를 못 읽은 경우 렌더러가 그릴 수 있는 내용은 눈에 보일 수 있으니 결과를 사람이 확인하세요. 압축 스트림이 중간에 깨진 파일은 라이브러리가 조용히 앞부분만 읽던 문제가 있어 끝까지 풀리는지 직접 확인하도록 고쳤습니다.
 
 ## 검증: 실제로 지워졌는가
 
@@ -123,10 +165,10 @@ out/sample.redacted.ner.pdf : 원문 조각 발견 0종 []
 - 속도·크기: 모델 ONNX 57MB, 한 줄당 수 ms(문서 한 쪽 스캔 0.13초, 모델 로드 포함), 프로세스 메모리 약 210MB. 생성형 소형 LLM(1~3B)은 위치(오프셋)를 못 주고 느리며 재현성이 약해 기본 채택하지 않았습니다(**측정은 하지 않았고** 이유만 [`docs/models.md`](docs/models.md)에 기록).
 - **주의(낙관 편향)**: 평가 세트는 작고(134+116문장) 제가 직접 썼으며, NER 점수 하한 0.7과 "이름 뒤 조사 떼기" 후처리는 *이 세트를 보고* 정했습니다. 새 문서에서는 이보다 낮게 나올 수 있고, 기관명 정밀도(0.75)에는 "은행"·"정부" 같은 일반 명사 오탐이 낍니다. 절대 수치보다 *규칙 대 NER의 상대 차이*로 읽어 주세요.
 
-NER 쓰기:
+NER 쓰기(**기본은 꺼짐**. CLI는 `--ner`, GUI는 "AI 인식" 체크박스):
 ```bash
 cargo build --release --features ner
-target/release/tailredact model list          # 후보·라이선스
+target/release/tailredact model list          # 모델·베이스·데이터셋·라이선스(출처 표기)
 target/release/tailredact model download      # 명시적 내려받기(고정 리비전 + SHA256 검증)
 target/release/tailredact scan 서류.pdf --ner
 ```
@@ -134,13 +176,17 @@ target/release/tailredact scan 서류.pdf --ner
 
 ## 한계 (검토 보고서에도 같은 내용)
 
-- **글꼴 파일**(서브셋)과 ToUnicode CMap에는 글자 모양·매핑이 남습니다. 본문 텍스트는 아니지만, 극단적 위협 모델에서는 쪽 전체 래스터화가 필요합니다.
-- **이미지 안의 픽셀은 지우지 않습니다**(상자만 덮음). 이미지 위에 겹친 *텍스트*는 지워집니다.
+- **글꼴 파일**(서브셋)과 ToUnicode CMap에는 글자 모양·매핑이 남습니다(기본 모드). 극단적 위협 모델에서는 **이미지로 강제 변환** 옵션을 쓰세요.
+- **이미지 안의 픽셀은 지우지 않습니다**(상자만 덮음; 이미지로 강제 변환하면 그림 속 내용은 그대로 그림에 남되 글꼴·글자 층은 사라짐). 이미지 위에 겹친 *텍스트*는 지워집니다.
 - 같은 폼 XObject가 여러 곳에 쓰이면 같은 글자가 다른 위치에서도 지워집니다(과삭제, 경고 출력).
 - 표준 글꼴처럼 폭 정보(`/Widths`)가 없으면 글자 폭이 근사라 상자가 조금 어긋날 수 있습니다. 세로쓰기·Type3 글꼴은 경고만 합니다.
 - **스캔 PDF(글자 층 없음)는 감지할 수 없고** 경고만 냅니다. OCR은 다음 단계 후보([`docs/models.md`](docs/models.md)).
 - 단서 없는 이름·주소는 규칙으로는 못 잡습니다 → `--ner`. 계좌·여권·건강보험 번호는 오탐 방지를 위해 문맥어가 있을 때만 잡습니다.
-- **엄격 해석**: 콘텐츠 스트림에 해석할 수 없는 토큰이 있으면 뒤쪽을 놓칠 수 있어 *오류로 중단*합니다(일부 손상 PDF는 거부됨). 폼 중첩이 8단을 넘어도 오류입니다. 적대적 입력에서는 메모리를 최대 약 0.9GB까지 쓸 수 있습니다.
+- **엄격 해석(기본)**: 콘텐츠 스트림에 해석할 수 없는 부분·깨진 압축이 있으면 뒤쪽을 놓칠 수 있어 *오류로 중단*합니다. 손상 파일은 `--allow-damaged`/GUI 알림 창으로 진행할 수 있지만 **그 쪽의 개인정보는 놓칠 수 있습니다**. 폼 중첩이 8단을 넘어도 오류입니다.
+- **글자의 유니코드를 알 수 없는 PDF**(ToUnicode가 없는 한글 CID 글꼴; 예: macOS `cupsfilter`가 만든 PDF)는 이름·주소를 감지할 수 없습니다. 번호류(ASCII 글꼴)만 잡히고 경고가 나옵니다. 해결은 OCR(다음 단계 후보)입니다.
+- 줄 간격이 글자 크기와 같거나 좁은 문서에서는 가림 상자가 이웃 줄 글자 일부를 덮을 수 있습니다(가리는 쪽으로만 틀림).
+- **이미지로 강제 변환**은 렌더러(hayro, 0.x)가 그릴 수 있는 만큼만 그립니다. 합성 PDF와 macOS가 만든 PDF 1개로 시험했을 뿐 실제 문서 폭넓은 시험은 하지 않았습니다. 변환한 쪽은 글자 선택·검색·링크·접근성이 사라집니다.
+- GUI: 쪽 미리보기가 없고(탐지 목록으로 확인), 폴더의 바로가기는 따라가지 않으며, Windows 실행은 시험하지 않았습니다(이 맥에서 `cargo check` 교차 확인까지). 앱 아이콘은 임시, 서명은 임시(ad-hoc)입니다. 적대적 입력에서는 메모리를 최대 약 0.9GB까지 쓸 수 있습니다.
 - 서명 필드의 서명자 정보·인증서는 정리하지 않습니다. 글자 폭을 CID가 아닌 코드로 찾는 글꼴(일부 한글 CMap)은 상자가 어긋날 수 있습니다.
 - 암호화 PDF는 비밀번호를 주면 열 수 있으나 결과는 **암호가 풀린 파일**입니다.
 - 사람 이름·주소의 *의미*를 이해하지는 못합니다. 중요한 문서는 `scan` 결과를 사람이 검토(`--review`)하세요.
@@ -149,13 +195,20 @@ target/release/tailredact scan 서류.pdf --ner
 
 ```
 crates/core   감지 규칙·체크섬(PDF 무관 순수 로직)        crates/pdf   추출·삭제·정리(lopdf + 자체 해석기)
-crates/ner    NER(tract, 선택)·모델 목록·평가 모듈         crates/cli   명령행(tailredact)
-eval/         평가 세트(가짜 데이터)     tools/  시연·검증 보조 스크립트     docs/   결정 기록·진행·모델 조사·검토 보고서
+crates/ner    NER(tract)·모델 목록·내려받기·평가 모듈       crates/cli   명령행(tailredact)
+crates/gui    GUI(egui/eframe, tailredact-gui)           (pdf 크레이트의 job.rs = 검사→가리기→이미지 변환→재검사, CLI·GUI 공용)
+eval/         평가 세트(가짜 데이터)     tools/  시연·검증·앱 번들·라이선스 스크립트     docs/   결정 기록·진행·모델 조사·검토 보고서·화면 캡처
 ```
 테스트용 PDF는 `crates/pdf/src/testgen.rs`가 코드로 만듭니다(가짜 데이터만). 결정과 근거는 [`docs/decisions.md`](docs/decisions.md), 진행은 [`docs/progress.md`](docs/progress.md).
 
 ## 라이선스와 출처 표기
 
-- 이 프로젝트 코드: MIT(`LICENSE`). 의존 크레이트 265개는 모두 퍼미시브(`tools/check_licenses.py`로 점검, GPL/AGPL 없음; MuPDF 계열 미사용).
-- PDF 해석: `lopdf`(MIT). NER 추론: `tract`(Apache-2.0/MIT), 토큰화: `tokenizers`(Apache-2.0).
-- NER 모델: `atonlee/koelectra-ko-pii-ner`(Apache-2.0, 모델 카드). 베이스 KoELECTRA-small-v3(Apache-2.0, monologg), 학습 데이터 `BCCard/pii-masking-openpii-finance`·`townboy/korean-pii-dataset`는 **CC-BY-4.0 — 출처 표기 필요**. 모델 파일은 이 저장소에 포함되지 않습니다.
+- 이 프로젝트 코드: MIT(`LICENSE`). 의존 크레이트 629개는 모두 퍼미시브(`tools/check_licenses.py`로 점검: GPL/AGPL 없음, MuPDF 계열 미사용). 전체 목록: [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt), 고지: [`NOTICE`](NOTICE).
+- PDF 해석: `lopdf`(MIT). 이미지 변환 렌더러: `hayro`(Apache-2.0 OR MIT, 순수 Rust). NER 추론: `tract`(Apache-2.0/MIT), 토큰화: `tokenizers`(Apache-2.0). GUI: `egui`/`eframe`(MIT OR Apache-2.0).
+- 글꼴: **나눔고딕 Regular**(Copyright (c) 2010 NHN Corporation, SIL Open Font License 1.1, 수정 없이 포함) — GUI 표시와 글꼴 없는 PDF의 한글을 그릴 때 사용. 전문 `crates/pdf/assets/OFL-NanumGothic.txt`.
+- **AI 인식 모델(이 저장소·바이너리에 포함되지 않음; 사용자가 내려받을 때만 받음)** — `tailredact model list`, GUI 정보 창, NOTICE에도 같은 표기:
+  - 모델: `atonlee/koelectra-ko-pii-ner` (https://huggingface.co/atonlee/koelectra-ko-pii-ner) — 라이선스 **Apache-2.0**(모델 카드)
+  - 베이스 모델: `monologg/koelectra-small-v3-discriminator`(KoELECTRA-small-v3) — **Apache-2.0**(GitHub monologg/KoELECTRA의 LICENSE; 허깅페이스 카드에는 라이선스 표기가 없음)
+  - 학습 데이터 2개 — 둘 다 **CC-BY-4.0, 저작자 표시 필요**:
+    1. `BCCard/pii-masking-openpii-finance`(현재 이름 `BCCard/privacy-filter-openpii-masking`; `ai4privacy/pii-masking-openpii-1.5m`(CC-BY-4.0)에서 파생되어 ai4privacy에 대한 표시도 필요)
+    2. `townboy/korean-pii-dataset`

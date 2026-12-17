@@ -328,3 +328,194 @@ fn excluded_findings_are_not_redacted() {
     );
     assert_eq!(o.residual, ids.len());
 }
+
+fn tail_garbage_in_unused_form() -> Vec<u8> {
+    let page = show_cid("F1", 12.0, 72.0, 700.0, "본문 문장");
+    make_pdf(
+        &[page],
+        &Opts {
+            unused_form: Some(format!(
+                "{}(unterminated 010-1234-5678 ",
+                show_cid("F1", 12.0, 72.0, 600.0, "부록 문장")
+            )),
+            ..Opts::default()
+        },
+    )
+}
+
+#[test]
+fn damage_in_unused_form_is_reported_not_silent() {
+    // 리뷰 지적: 쪽에서 쓰이지 않는 스트림의 부분 손상이 보고되지 않아 개인정보가 남아도 "완료"로 보였다
+    let src = tail_garbage_in_unused_form();
+    let rep = inspect(&src, &Config::default(), &JobOptions::default()).unwrap();
+    assert!(
+        rep.damaged
+            .iter()
+            .any(|d| d.page.is_none() && !d.unreadable),
+        "{:?}",
+        rep.damaged
+    );
+    let opts = JobOptions {
+        damaged: DamagedPolicy::Keep,
+        ..Default::default()
+    };
+    let o = redact(
+        &src,
+        &Config::default(),
+        &opts,
+        &Selection::Auto,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!(o.possibly_missed().contains(&0), "쪽 밖 손상은 0으로 표시");
+    assert!(o
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("놓쳤을 수 있")));
+    // 기본(거부)이면 진행하지 않는다
+    assert!(redact(
+        &src,
+        &Config::default(),
+        &JobOptions::default(),
+        &Selection::Auto,
+        &BTreeSet::new()
+    )
+    .is_err());
+}
+
+#[test]
+fn rasterize_all_drops_inherited_resources_unused_forms_and_orphan_pages() {
+    // 리뷰 지적: Pages 노드가 가진 /Resources(글꼴)와 미사용 폼·트리 밖 쪽이 "모든 쪽 이미지 변환" 뒤에도 남았다
+    let page = show_cid("F1", 12.0, 72.0, 700.0, "본문 문장 가나다");
+    let src = make_pdf(
+        &[page],
+        &Opts {
+            unused_form: Some(show_cid("F1", 12.0, 72.0, 600.0, "숨은폼문구라마바")),
+            orphan_page: Some(show_cid("F1", 12.0, 72.0, 500.0, "고아쪽문구사아자")),
+            ..Opts::default()
+        },
+    );
+    // 쪽의 Resources를 Pages 노드로 옮긴다(상속)
+    let mut doc = load(&src, None, &Limits::default()).unwrap();
+    let pid = doc.get_pages()[&1];
+    let res = doc
+        .get_dictionary_mut(pid)
+        .unwrap()
+        .remove(b"Resources")
+        .unwrap();
+    let parent = doc
+        .get_dictionary(pid)
+        .unwrap()
+        .get(b"Parent")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    doc.get_dictionary_mut(parent)
+        .unwrap()
+        .set("Resources", res);
+    let mut moved = Vec::new();
+    doc.save_to(&mut moved).unwrap();
+
+    let opts = JobOptions {
+        raster: RasterMode::AllPages,
+        dpi: 50,
+        ..Default::default()
+    };
+    let o = redact(
+        &moved,
+        &Config::default(),
+        &opts,
+        &Selection::Auto,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_eq!(o.rasterized, vec![1]);
+    let out = load(&o.bytes, None, &Limits::default()).unwrap();
+    for obj in out.objects.values() {
+        let data = match obj {
+            Object::Stream(st) => st
+                .decompressed_content()
+                .unwrap_or_else(|_| st.content.clone()),
+            Object::Dictionary(d) => format!("{d:?}").into_bytes(),
+            _ => continue,
+        };
+        for bad in [&b"/Font"[..], b"/Type0", b"/ToUnicode", b" Tj", b"BT"] {
+            assert!(
+                !contains(&data, bad),
+                "남음: {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+    assert!(!contains(&o.bytes, b"/Font"));
+}
+
+#[test]
+fn page_zero_findings_do_not_cause_noise_warnings() {
+    let src = make_pdf(
+        &[show_cid("F1", 12.0, 72.0, 700.0, "본문")],
+        &Opts {
+            unused_form: Some(show_cid("F1", 12.0, 72.0, 600.0, "전화 010-1234-5678")),
+            ..Opts::default()
+        },
+    );
+    let o = redact(
+        &src,
+        &Config::default(),
+        &JobOptions::default(),
+        &Selection::Auto,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!(
+        !o.warnings
+            .iter()
+            .any(|w| w.message.contains("없는 쪽 번호")),
+        "{:?}",
+        o.warnings
+    );
+    assert_eq!(o.residual, 0, "미사용 폼의 번호는 따로 지워진다");
+}
+
+#[test]
+fn many_pages_rasterize_page_by_page() {
+    let pages: Vec<String> = (0..40)
+        .map(|i| {
+            show_cid(
+                "F1",
+                12.0,
+                72.0,
+                700.0,
+                &format!("전화 010-1234-56{:02}", i % 100),
+            )
+        })
+        .collect();
+    let opts = JobOptions {
+        raster: RasterMode::AllPages,
+        dpi: 72,
+        ..Default::default()
+    };
+    let o = redact(
+        &make_pdf(&pages, &Opts::default()),
+        &Config::default(),
+        &opts,
+        &Selection::Auto,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_eq!(o.rasterized.len(), 40);
+    assert!(o.raster_failed.is_empty());
+}
+
+#[test]
+fn write_atomic_never_follows_or_clobbers_existing_temp_files() {
+    let d = std::env::temp_dir().join(format!("tr-atomic-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let dest = d.join("out.pdf");
+    // 같은 이름 규칙의 임시 파일이 미리 있어도(다른 데이터) 건드리지 않는다
+    let victim = d.join(format!("out.pdf.{}.0.tmp", std::process::id()));
+    std::fs::write(&victim, b"keep me").unwrap();
+    tailredact_pdf::job::write_atomic(&dest, b"data").unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"data");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+}

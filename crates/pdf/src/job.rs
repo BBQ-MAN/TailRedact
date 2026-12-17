@@ -74,6 +74,8 @@ pub struct Outcome {
     pub damaged_after: Vec<Damage>,
     /// 이미지로 바꾼 쪽.
     pub rasterized: Vec<u32>,
+    /// 이미지로 바꾸려 했으나 못 바꾼 쪽(그 쪽은 텍스트 가림 상태 또는 원래 모양으로 남음).
+    pub raster_failed: Vec<u32>,
     /// 결과를 다시 열어 같은 감지기로 훑었을 때 남은 탐지 수(0이어야 한다).
     pub residual: usize,
 }
@@ -151,7 +153,12 @@ pub fn redact(
         Selection::Plan(p) => p.clone(),
         Selection::Auto => {
             let mut p = Plan::new();
-            for f in rep.findings.iter().filter(|f| !exclude.contains(&f.id)) {
+            // 쪽 0(쪽 밖) 탐지는 아래 `redact_unreached`가 따로 지운다.
+            for f in rep
+                .findings
+                .iter()
+                .filter(|f| f.page > 0 && !exclude.contains(&f.id))
+            {
                 p.entry(f.page).or_default().extend(f.rects.iter().copied());
             }
             p
@@ -201,6 +208,7 @@ pub fn redact(
         {
             let list: Vec<u32> = want.iter().copied().collect();
             let r = crate::raster::rasterize_pages(&mut doc, &list, opts.dpi)?;
+            out.raster_failed = r.failed.iter().map(|f| f.0).collect();
             for (n, why) in &r.failed {
                 let m = if damaged_pages.contains(n) {
                     "이미지로 바꾸지 못해 원래 모양 그대로 남았습니다(손상된 쪽: 사람이 확인하세요)"
@@ -232,6 +240,15 @@ pub fn redact(
     let doc2 = load(&out.bytes, None, &lim)?;
     let after = scan_document(&doc2, det, &lim)?;
     out.residual = after.findings.len();
+    for d in &after.damaged {
+        out.warnings.push(Warning {
+            page: d.page,
+            message: format!(
+                "결과 파일에서도 읽지 못하는 부분이 남아 있습니다: {}",
+                d.message
+            ),
+        });
+    }
     out.damaged_after = after.damaged;
     Ok(out)
 }
@@ -262,4 +279,34 @@ pub fn collect_pdfs(p: &std::path::Path) -> std::io::Result<Vec<std::path::PathB
     }
     out.sort();
     Ok(out)
+}
+
+/// 임시 파일에 먼저 쓰고 이름을 바꿔 넣는다. 임시 이름은 새로 만들어지는 파일만 쓰므로
+/// 이미 있는 파일·심볼릭 링크를 따라가 덮어쓰지 않는다. `dest`가 이미 있으면 교체한다(덮어쓸지는 호출 쪽이 결정).
+pub fn write_atomic(dest: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut n = 0u32;
+    let (tmp, mut f) = loop {
+        let t = dest.with_extension(format!("pdf.{}.{n}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&t)
+        {
+            Ok(f) => break (t, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let r = f.write_all(data).and_then(|()| f.flush()).and_then(|()| {
+        drop(f);
+        std::fs::rename(&tmp, dest)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }

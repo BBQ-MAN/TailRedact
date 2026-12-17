@@ -330,6 +330,11 @@ pub fn scan_document(
     for fid in un.forms {
         match interp::scan_form(doc, fid, lim) {
             Ok(sc) => {
+                rep.damaged.extend(sc.damaged.iter().map(|m| Damage {
+                    page: None,
+                    unreadable: false,
+                    message: format!("쪽에 쓰이지 않는 스트림 {}: {m}", fid.0),
+                }));
                 let (t, v) = (text::build(&sc.glyphs), text::build_visual(&sc.glyphs));
                 rep.findings
                     .extend(findings_from(&sc.glyphs, [&t, &v], det, 0, &mut id));
@@ -344,7 +349,14 @@ pub fn scan_document(
     }
     for pid in un.pages {
         match analyze_page(doc, 0, pid, lim) {
-            Ok(info) => rep.findings.extend(findings_for(&info, det, &mut id)),
+            Ok(info) => {
+                rep.damaged.extend(info.scan.damaged.iter().map(|m| Damage {
+                    page: None,
+                    unreadable: false,
+                    message: format!("쪽 트리 밖의 쪽 {}: {m}", pid.0),
+                }));
+                rep.findings.extend(findings_for(&info, det, &mut id));
+            }
             Err(Error::Pdf(m)) if lim.lenient => rep.damaged.push(Damage {
                 page: None,
                 unreadable: true,
