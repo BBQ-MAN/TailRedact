@@ -235,3 +235,31 @@ pub fn redact(
     out.damaged_after = after.damaged;
     Ok(out)
 }
+
+/// 파일이면 그 파일, 폴더면 하위의 `.pdf`를 정렬해서 모은다(심볼릭 링크는 따라가지 않는다).
+pub fn collect_pdfs(p: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let md = std::fs::symlink_metadata(p)?;
+    if md.is_file() {
+        return Ok(vec![p.to_path_buf()]);
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let e = e?;
+            let t = e.file_type()?;
+            let path = e.path();
+            if t.is_dir() {
+                stack.push(path);
+            } else if t.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}

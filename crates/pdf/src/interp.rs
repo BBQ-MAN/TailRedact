@@ -298,7 +298,7 @@ fn decode(bytes: &[u8], lim: &Limits, damaged: &mut Vec<String>) -> Result<Vec<O
                 .take(lim.max_ops.saturating_add(1))
                 .collect();
             damaged.push(format!(
-                "콘텐츠 스트림 일부를 해석하지 못해 앞의 연산자 {}개만 읽었습니다({e})",
+                "콘텐츠 스트림 일부를 해석하지 못해 앞의 연산자 {}개만 읽었습니다(문법 오류: {e})",
                 part.len()
             ));
             part

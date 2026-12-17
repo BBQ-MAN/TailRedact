@@ -8,7 +8,12 @@ description = "꼬리가림 NER: 가벼운 토큰 분류 모델(ONNX)로 이름�
 [lints]
 workspace = true
 
+[features]
+# 모델 내려받기(ureq). 끄면 이 크레이트에 네트워크 코드가 없다.
+download = ["dep:ureq"]
+
 [dependencies]
+ureq = { version = "3", optional = true }
 tailredact-core = { path = "../core" }
 tract-onnx = "0.23"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

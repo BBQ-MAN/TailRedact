@@ -1,0 +1,27 @@
+[package]
+name = "tailredact-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "꼬리가림 GUI: 폴더·파일을 끌어다 놓고 한꺼번에 검사·가리기"
+
+[lints]
+workspace = true
+
+[features]
+# 배포 빌드는 AI 인식(NER) 코드를 포함한다(모델 파일은 따로 내려받음). 끄면 AI 인식 체크박스가 비활성화된다.
+default = ["ner"]
+ner = ["dep:tailredact-ner", "tailredact-ner/download"]
+
+[dependencies]
+tailredact-core = { path = "../core" }
+tailredact-pdf = { path = "../pdf" }
+tailredact-ner = { path = "../ner", optional = true }
+eframe = "0.38"
+egui = "0.38"
+egui_extras = "0.38"
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

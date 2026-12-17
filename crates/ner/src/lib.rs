@@ -3,6 +3,8 @@
 //! 추론은 순수 Rust `tract`, 토큰화는 `tokenizers`라 동적 라이브러리가 필요 없다.
 //! 모델 파일은 저장소에 넣지 않고 `tailredact model download`로 받는다([`manifest`]).
 
+#[cfg(feature = "download")]
+pub mod download;
 pub mod eval;
 pub mod manifest;
 

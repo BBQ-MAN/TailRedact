@@ -84,33 +84,7 @@ impl DetectArgs {
 
 /// 파일이면 그 파일, 폴더면 하위의 `.pdf`를 정렬해서 모은다(심볼릭 링크는 따라가지 않음).
 pub fn collect_pdfs(p: &Path) -> Result<Vec<std::path::PathBuf>> {
-    let md =
-        std::fs::symlink_metadata(p).with_context(|| format!("읽을 수 없음: {}", p.display()))?;
-    if md.is_file() {
-        return Ok(vec![p.to_path_buf()]);
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![p.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d)
-            .with_context(|| format!("폴더를 읽을 수 없음: {}", d.display()))?
-        {
-            let e = e?;
-            let t = e.file_type()?;
-            let path = e.path();
-            if t.is_dir() {
-                stack.push(path);
-            } else if t.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
-            {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
+    tailredact_pdf::job::collect_pdfs(p).with_context(|| format!("읽을 수 없음: {}", p.display()))
 }
 
 /// 손상 허용 여부에 따른 한도(관대한 해석).

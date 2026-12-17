@@ -1,0 +1,26 @@
+//! 꼬리가림 GUI 실행 파일.
+use tailredact_gui::ui::App;
+
+struct Shell(App);
+
+impl eframe::App for Shell {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.0.show(ui);
+    }
+}
+
+fn main() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("꼬리가림 (TailRedact)")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([760.0, 480.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "꼬리가림",
+        opts,
+        Box::new(|cc| Ok(Box::new(Shell(App::new(&cc.egui_ctx))))),
+    )
+}
