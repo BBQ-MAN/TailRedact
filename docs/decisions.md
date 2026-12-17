@@ -57,7 +57,7 @@
 - 폴더 입력은 하위 `.pdf` 전부(심볼릭 링크 따라가지 않음), 출력 폴더에 상대 경로를 보존. 이미 있는 출력은 `--force` 없이는 건너뛰고(실패로 계수), 입력과 같은 파일은 `--force`여도 거부. 임시 파일에 쓰고 이름을 바꿔 중간 파일을 남기지 않는다. 종료 코드: 0 정상, 1 `scan --fail-if-found`, 2 오류/실패, 3 재검사 잔존.
 
 ## D12. NER 모델 선택 — atonlee/koelectra-ko-pii-ner [잠정]
-- 선택지·표: `docs/models.md`. 같은 14M급 두 후보를 같은 세트로 재서 고름(경계일치 F1 0.918 대 0.795).
+- 선택지·표: `docs/models.md`. 같은 14M급 두 후보를 같은 세트·같은 조건(하한 0.5)으로 재서 고름(경계일치 F1 0.902 대 0.795). 이후 하한 0.7·조사 떼기로 0.927.
 - 모델 파일은 저장소에 없고 `tailredact model download`(명시적, 고정 리비전, SHA256 검증)로만 받는다. 받은 위치: `~/.cache/tailredact/models/koelectra-ko-pii`(`TAILREDACT_MODEL_DIR`로 변경).
 - 라이선스 주의: 모델 카드는 Apache-2.0이나 학습 데이터가 CC-BY-4.0이라 **출처 표기**가 필요하다(README·`model list`에 표기). 사용자가 법무 확인을 원하면 이 항목이 보고서의 결정 대기 사항.
 - 되돌리는 법: `crates/ner/src/manifest.rs`의 `MODELS`에 다른 모델을 추가하고 `DEFAULT_MODEL`만 바꾸면 된다(라벨 대응은 `kind_for_label`).
@@ -77,3 +77,9 @@
 
 ## D16. 스캔 PDF(M4)는 경고만, OCR은 다음 단계 [잠정]
 - 글자 층이 없고 이미지만 있는 쪽은 경고를 낸다. OCR 후보와 다음 단계 제안은 `docs/models.md`.
+
+## D17. 이 프로젝트의 라이선스 — MIT [잠정]
+- 선택지: MIT / Apache-2.0 / 이중. 가장 단순한 MIT로 잠정. 의존성은 전부 퍼미시브이며(`tools/check_licenses.py`) 바꿀 필요가 생기면 `Cargo.toml`과 `LICENSE`만 고치면 된다. 특허 조항이 필요하면 Apache-2.0 병기를 권한다.
+
+## D18. 평가 세트·튜닝의 한계 [잠정]
+- 평가 세트(이름·주소·기관명 134문장, 번호류 116문장)는 직접 썼고 NER 점수 하한(0.7)과 조사 떼기 후처리를 **같은 세트로** 정했다. 그래서 절대 수치는 낙관적일 수 있다 → README·보고서에 명시. 새 데이터로 다시 재는 방법: `tailredact eval <파일> --ner`.

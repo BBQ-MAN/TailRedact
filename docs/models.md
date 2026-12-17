@@ -4,8 +4,8 @@
 
 | 모델 | 라이선스(원 출처) | 크기 | 한국어 | 측정/판정 |
 |---|---|---|---|---|
-| **atonlee/koelectra-ko-pii-ner** (채택) | Apache-2.0 (모델 카드). 베이스 KoELECTRA-small-v3 Apache-2.0(GitHub monologg/KoELECTRA). 학습 데이터 BCCard/pii-masking-openpii-finance, townboy/korean-pii-dataset: CC-BY-4.0(출처 표기 필요) | 14M 파라미터, ONNX fp32 56.6MB | ✔ (KoELECTRA 한국어 사전학습, 59라벨 BIO) | 이름·주소·기관명 **경계일치 F1 0.918**(점수 하한 0.7, 규칙 합산) |
-| chungryeung/korean-pii-koelectra-small-ner-komask | Apache-2.0 (모델 카드; GitHub 저장소는 라이선스 미표기 NOASSERTION) | 14M, fp32 56.5MB / int8 14.6MB | ✔ (합성 데이터로 증류) | 경계일치 F1 **0.795**(같은 조건). int8은 tract가 `Cast` 연산을 해석하지 못해 로드 실패 → 탈락 |
+| **atonlee/koelectra-ko-pii-ner** (채택) | Apache-2.0 (모델 카드). 베이스 KoELECTRA-small-v3 Apache-2.0(GitHub monologg/KoELECTRA). 학습 데이터 BCCard/pii-masking-openpii-finance, townboy/korean-pii-dataset: CC-BY-4.0(출처 표기 필요) | 14M 파라미터, ONNX fp32 56.6MB | ✔ (KoELECTRA 한국어 사전학습, 59라벨 BIO) | 이름·주소·기관명 경계일치 F1 **0.902**(하한 0.5·후처리 전, 규칙 합산) → 하한 0.7+조사 떼기 후 **0.927** |
+| chungryeung/korean-pii-koelectra-small-ner-komask | Apache-2.0 (모델 카드; GitHub 저장소는 라이선스 미표기 NOASSERTION) | 14M, fp32 56.5MB / int8 14.6MB | ✔ (합성 데이터로 증류) | 경계일치 F1 **0.795**(같은 조건: 하한 0.5, 후처리 전). int8은 tract가 `Cast` 연산을 해석하지 못해 로드 실패 → 탈락 |
 | Jsfumato/korean-ner-onnx | Apache-2.0 | ONNX 450MB | ✔ | 미측정(크기가 '가벼움' 기준 밖) |
 | CheezOne/pii-detector-chinese-japanese-korean-english-small (mmBERT-small) | Apache-2.0 | ONNX 563MB | ✔ 다국어 | 미측정(크기) |
 | seungkukim/korean-pii-masking | MIT | 440MB(BERT-base) | ✔ | 미측정(크기) |
