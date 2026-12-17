@@ -1,0 +1,186 @@
+use crate::common::{collect_pdfs, DetectArgs};
+use anyhow::{bail, Context, Result};
+use clap::Args;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use tailredact_pdf::redact::{redact_pages, save, Plan};
+use tailredact_pdf::scrub::{scrub, ScrubOptions};
+use tailredact_pdf::{load, scan_document, Detector, Limits, Rect};
+
+#[derive(Args)]
+pub struct RedactArgs {
+    /// 입력 PDF 또는 폴더(하위 PDF 전부).
+    pub input: PathBuf,
+    /// 출력 PDF(폴더 입력이면 출력 폴더).
+    #[arg(short, long)]
+    pub output: PathBuf,
+    /// 검토 파일(JSON): 자동 감지 대신 이 파일의 사각형만 가린다. `scan --json` 결과를 고쳐 쓴다.
+    #[arg(long)]
+    pub review: Option<PathBuf>,
+    /// 이미 있는 출력 파일을 덮어쓴다.
+    #[arg(long)]
+    pub force: bool,
+    /// 무엇을 가릴지만 보고하고 파일은 쓰지 않는다.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// 메타데이터(Info·XMP·썸네일) 제거를 하지 않는다.
+    #[arg(long)]
+    pub keep_metadata: bool,
+    /// 첨부 파일·JavaScript 제거를 하지 않는다.
+    #[arg(long)]
+    pub keep_attachments: bool,
+    /// 주석·양식 값 정리를 하지 않는다.
+    #[arg(long)]
+    pub keep_annotations: bool,
+    /// 북마크·구조 트리 정리를 하지 않는다.
+    #[arg(long)]
+    pub keep_bookmarks: bool,
+    #[command(flatten)]
+    pub detect: DetectArgs,
+}
+
+#[derive(Deserialize)]
+struct ReviewFile {
+    findings: Vec<ReviewItem>,
+}
+
+#[derive(Deserialize)]
+struct ReviewItem {
+    page: u32,
+    rects: Vec<Rect>,
+}
+
+fn read_review(p: &Path) -> Result<Plan> {
+    let t = std::fs::read_to_string(p)
+        .with_context(|| format!("검토 파일을 읽을 수 없음: {}", p.display()))?;
+    let r: ReviewFile = serde_json::from_str(&t)
+        .context("검토 파일 형식 오류(`scan --json` 결과 형식이어야 함)")?;
+    let mut plan: Plan = BTreeMap::new();
+    for it in r.findings {
+        plan.entry(it.page).or_default().extend(it.rects);
+    }
+    Ok(plan)
+}
+
+fn process(a: &RedactArgs, det: &dyn Detector, input: &Path, output: &Path) -> Result<usize> {
+    let lim = Limits::default();
+    let bytes =
+        std::fs::read(input).with_context(|| format!("읽을 수 없음: {}", input.display()))?;
+    let mut doc = load(&bytes, a.detect.password.as_deref(), &lim)?;
+    let plan = match &a.review {
+        Some(r) => read_review(r)?,
+        None => {
+            let rep = scan_document(&doc, det, &lim)?;
+            for w in &rep.warnings {
+                eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
+            }
+            let mut plan: Plan = BTreeMap::new();
+            for f in rep.findings {
+                plan.entry(f.page).or_default().extend(f.rects);
+            }
+            plan
+        }
+    };
+    let rects: usize = plan.values().map(Vec::len).sum();
+    if a.dry_run {
+        println!("[모의] {}: 가릴 영역 {rects}곳", input.display());
+        return Ok(0);
+    }
+    let st = redact_pages(&mut doc, &plan, &lim)?;
+    for w in &st.warnings {
+        eprintln!("경고(쪽 {}): {}", w.page.unwrap_or(0), w.message);
+    }
+    let opts = ScrubOptions {
+        metadata: !a.keep_metadata,
+        attachments: !a.keep_attachments,
+        annotations: !a.keep_annotations,
+        bookmarks: !a.keep_bookmarks,
+        structure: !a.keep_bookmarks,
+    };
+    let ss = scrub(&mut doc, det, &opts);
+    let out = save(&mut doc)?;
+
+    // 재검사: 결과 파일을 다시 열어 같은 감지기로 훑는다.
+    let doc2 = load(&out, None, &lim)?;
+    let residual = scan_document(&doc2, det, &lim)?.findings.len();
+
+    write_atomic(output, &out)?;
+    println!(
+        "{} → {}: 글자 {}개 삭제, 가림 상자 {}개, 정리(메타데이터 제거 {}, 첨부 {}, 주석·북마크 문자열 {}), 재검사 {}건",
+        input.display(),
+        output.display(),
+        st.glyphs_removed,
+        st.rects_drawn,
+        ss.info_removed as usize + ss.metadata_keys_removed,
+        ss.attachments_removed,
+        ss.strings_masked,
+        residual
+    );
+    Ok(residual)
+}
+
+/// 임시 파일에 쓰고 이름을 바꿔 중간 상태 파일이 남지 않게 한다.
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("pdf.tmp");
+    std::fs::write(&tmp, data).with_context(|| format!("쓸 수 없음: {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("저장 실패: {}", path.display()))?;
+    Ok(())
+}
+
+pub fn run(a: RedactArgs, det: &dyn Detector) -> Result<ExitCode> {
+    let files = collect_pdfs(&a.input)?;
+    if files.is_empty() {
+        bail!("PDF 파일이 없습니다: {}", a.input.display());
+    }
+    let batch = a.input.is_dir();
+    if batch && a.review.is_some() {
+        bail!("--review는 파일 하나에만 쓸 수 있습니다");
+    }
+    let mut failed = 0;
+    let mut residual = 0;
+    for f in &files {
+        let out = if batch {
+            a.output.join(f.strip_prefix(&a.input).unwrap_or(f))
+        } else {
+            a.output.clone()
+        };
+        if !a.dry_run {
+            if std::fs::canonicalize(f).ok() == std::fs::canonicalize(&out).ok() && out.exists() {
+                eprintln!("건너뜀: 입력과 출력이 같은 파일입니다 ({})", f.display());
+                failed += 1;
+                continue;
+            }
+            if out.exists() && !a.force {
+                eprintln!(
+                    "건너뜀: 이미 있습니다(--force로 덮어쓰기): {}",
+                    out.display()
+                );
+                failed += 1;
+                continue;
+            }
+        }
+        match process(&a, det, f, &out) {
+            Ok(r) => residual += r,
+            Err(e) => {
+                eprintln!("실패 {}: {e:#}", f.display());
+                failed += 1;
+            }
+        }
+    }
+    if batch {
+        println!("처리 {}개 중 실패 {}개", files.len(), failed);
+    }
+    Ok(if failed > 0 {
+        ExitCode::from(2)
+    } else if residual > 0 && a.review.is_none() {
+        eprintln!("재검사에서 {residual}건이 남았습니다. 결과를 신뢰하지 마세요.");
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    })
+}

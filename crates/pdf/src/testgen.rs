@@ -112,6 +112,11 @@ pub fn hex16(s: &str) -> String {
     o
 }
 
+/// BOM이 붙은 PDF 텍스트 문자열(`<FEFF...>`): 제목·메타데이터용.
+pub fn text_string(s: &str) -> String {
+    format!("<FEFF{}", &hex16(s)[1..])
+}
+
 /// PDF 문자열 리터럴(괄호·역슬래시 이스케이프, ASCII만).
 pub fn lit(s: &str) -> String {
     let mut o = String::from("(");
@@ -146,6 +151,8 @@ pub struct Opts {
     pub attachment: Option<(String, Vec<u8>)>,
     /// 첫 쪽에 이미지 XObject(Im1, 단색 2x2)를 `Do` 하도록 할 때 쓸 변환(예: "100 0 0 100 50 600").
     pub image_cm: Option<String>,
+    /// 폼 XObject(Fm1)의 콘텐츠. 첫 쪽이 `Do` 한다.
+    pub form: Option<String>,
 }
 
 const CMAP_IDENTITY: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
@@ -177,16 +184,29 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>",
         vec!["556"; 95].join(" ")
     ));
+    let fonts = format!("/Font << /F1 {f1} 0 R /F2 {f2} 0 R /F3 {f3} 0 R >>");
     let mut xobj = String::new();
+    let mut xo = String::new();
+    if let Some(fc) = &o.form {
+        let fm = b.add_stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << {fonts} >>"),
+            fc.as_bytes(),
+            o.compress,
+        );
+        xo.push_str(&format!("/Fm1 {fm} 0 R "));
+    }
     if o.image_cm.is_some() {
         let im = b.add_stream(
             "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
             &[10, 200, 200, 10],
             false,
         );
-        xobj = format!("/XObject << /Im1 {im} 0 R >>");
+        xo.push_str(&format!("/Im1 {im} 0 R "));
     }
-    let res = format!("<< /Font << /F1 {f1} 0 R /F2 {f2} 0 R /F3 {f3} 0 R >> {xobj} >>");
+    if !xo.is_empty() {
+        xobj = format!("/XObject << {xo}>>");
+    }
+    let res = format!("<< {fonts} {xobj} >>");
     let mut kids = Vec::new();
     let mut annot_ids = Vec::new();
     for a in &o.annots {
@@ -197,6 +217,9 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
         if i == 0 {
             if let Some(cm) = &o.image_cm {
                 c = format!("q {cm} cm /Im1 Do Q\n{c}");
+            }
+            if o.form.is_some() {
+                c = format!("/Fm1 Do\n{c}");
             }
         }
         let cs = b.add_stream("", c.as_bytes(), o.compress);
@@ -249,7 +272,7 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
                 items[i],
                 format!(
                     "<< /Title {} /Parent {root} 0 R {prev} {next} /Dest [{} 0 R /Fit] >>",
-                    hex16(t),
+                    text_string(t),
                     kids[0]
                 ),
             );
@@ -282,8 +305,8 @@ pub fn make_pdf(pages: &[String], o: &Opts) -> Vec<u8> {
     if let Some(a) = &o.author {
         let info = b.add(format!(
             "<< /Author {} /Producer (testgen) /Title {} >>",
-            hex16(a),
-            hex16("가짜 문서")
+            text_string(a),
+            text_string("가짜 문서")
         ));
         trailer = format!("/Info {info} 0 R");
     }

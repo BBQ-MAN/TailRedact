@@ -104,8 +104,10 @@ pub struct Warning {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ScanReport {
+    #[serde(default)]
     pub pages: usize,
     pub findings: Vec<Finding>,
+    #[serde(default)]
     pub warnings: Vec<Warning>,
 }
 
