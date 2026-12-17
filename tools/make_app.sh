@@ -14,21 +14,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/tailredact-gui "$APP/Contents/MacOS/tailredact-gui"
 cp NOTICE LICENSE "$APP/Contents/Resources/"
 
-# 임시 아이콘: 1024x1024 단색(남색) PNG를 순수 파이썬으로 만들고 iconutil로 icns 변환
+# 앱 아이콘: docs/images/icon-1024.png(Codex CLI로 생성, docs/assets.md)을 iconutil로 icns 변환
 ICONSET=$(mktemp -d)/tailredact.iconset
 mkdir -p "$ICONSET"
-python3 - "$ICONSET/icon_512x512@2x.png" <<'PY'
-import struct, sys, zlib
-n = 1024
-row = b"\x00" + bytes([32, 48, 96]) * n          # 필터 0 + RGB
-raw = row * n
-def chunk(t, d):
-    c = struct.pack(">I", len(d)) + t + d
-    return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0)) \
-    + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-open(sys.argv[1], "wb").write(png)
-PY
+cp "$(dirname "$0")/../docs/images/icon-1024.png" "$ICONSET/icon_512x512@2x.png"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$ICONSET/icon_512x512@2x.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) "$ICONSET/icon_512x512@2x.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
