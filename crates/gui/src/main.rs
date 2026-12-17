@@ -1,4 +1,6 @@
 //! 꼬리가림 GUI 실행 파일.
+// Windows 릴리스 빌드에서 뒤에 콘솔 창이 함께 뜨지 않게 한다.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use tailredact_gui::ui::App;
 
 struct Shell(App);
