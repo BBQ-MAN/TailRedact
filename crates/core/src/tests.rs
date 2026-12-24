@@ -232,3 +232,96 @@ fn kind_parse_roundtrip() {
     }
     assert!("없는종류".parse::<Kind>().is_err());
 }
+
+// ---- 실제 보고서 PDF 시험(2026-12-24)에서 나온 모양. 값은 모두 지어낸 것이다.
+fn texts(s: &str, k: Kind) -> Vec<String> {
+    detect(s, &Config::default())
+        .into_iter()
+        .filter(|m| m.kind == k)
+        .map(|m| m.text)
+        .collect()
+}
+
+#[test]
+fn name_label_seongham_and_titles() {
+    assert_eq!(texts("■ 성함: 홍길동", Kind::Name), ["홍길동"]);
+    assert_eq!(
+        texts("설비 / 과제4 홍길동교수님 특강", Kind::Name),
+        ["홍길동"]
+    );
+    assert_eq!(texts("홍길동 선생님께 문의", Kind::Name), ["홍길동"]);
+    assert_eq!(texts("홍길동 소장님", Kind::Name), ["홍길동"]);
+    for s in [
+        "실무에 계신 소장님들",
+        "선생님께 문의",
+        "이사장님 말씀",
+        "인터이앤씨 구조기술사",
+        "디엘이앤씨 주식회사",
+        "정예씨출판사",
+        "하나님의 사랑",
+        "어머님께서",
+        "이름 국가 학적상태",
+        "이름 기간 회사명",
+        "구분 성명 정부 산업체",
+    ] {
+        assert_eq!(texts(s, Kind::Name), Vec::<String>::new(), "{s}");
+    }
+    assert!(has("홍길동씨는 말했다", Kind::Name));
+    assert!(has("홍길동 씨", Kind::Name));
+}
+
+#[test]
+fn email_split_across_lines() {
+    assert_eq!(
+        texts("E-mail\ntester12@example.a\nc.kr\n상담시간", Kind::Email),
+        ["tester12@example.a\nc.kr"]
+    );
+    assert_eq!(
+        texts(
+            "E-mail\ntesterlong12\n@example.ac.kr\n상담시간",
+            Kind::Email
+        ),
+        ["testerlong12\n@example.ac.kr"]
+    );
+    assert_eq!(
+        texts("tester12@example.ac.kr\nabc", Kind::Email),
+        ["tester12@example.ac.kr"]
+    );
+}
+
+#[test]
+fn section_number_is_not_ip() {
+    assert!(!has("5.6.1.1 취업 관련 정보", Kind::Ip));
+    assert!(has("접속 IP 8.8.4.4", Kind::Ip));
+}
+
+#[test]
+fn address_wrapped_floor_and_lot() {
+    let one = |s: &str| texts(s, Kind::Address);
+    assert_eq!(
+        one("경북 구미시 가나로22안길\n15-25\n3월"),
+        ["경북 구미시 가나로22안길\n15-25"]
+    );
+    assert_eq!(
+        one("경북 구미시 가나로10길 17\n1층"),
+        ["경북 구미시 가나로10길 17\n1층"]
+    );
+    assert_eq!(
+        one("경북 구미시 가나로10길 17 \n1층"),
+        ["경북 구미시 가나로10길 17 \n1층"]
+    );
+    assert_eq!(one("대구 북구 가나동1가 주거복합"), ["대구 북구 가나동1가"]);
+    assert_eq!(
+        one("부산 동구 가나동 828-9번지 신축"),
+        ["부산 동구 가나동 828-9번지"]
+    );
+}
+
+#[test]
+fn control_chars_act_as_spaces() {
+    assert_eq!(texts("성명\u{1}홍길동\u{1}", Kind::Name), ["홍길동"]);
+    assert_eq!(
+        texts("경북 구미시 가나로10길\u{0}17\u{0}1층", Kind::Address),
+        ["경북 구미시 가나로10길\u{0}17\u{0}1층"]
+    );
+}

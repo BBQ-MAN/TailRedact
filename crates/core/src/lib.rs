@@ -143,6 +143,8 @@ impl Default for Config {
 /// 전각 문자 등을 같은 개수의 ASCII로 바꾼다(1글자→1글자).
 pub fn normalize_char(c: char) -> char {
     match c {
+        // 한글 프로그램 등이 만든 PDF는 공백 자리에 NUL·SOH 같은 제어 문자를 넣는다
+        c if c.is_control() && !matches!(c, '\n' | '\r' | '\t') => ' ',
         '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' => {
             char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c)
         }

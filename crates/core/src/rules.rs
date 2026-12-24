@@ -251,7 +251,17 @@ fn email(p: &Prep, out: &mut Vec<Match>) {
     static R: LazyLock<Regex> = LazyLock::new(|| {
         re(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
     });
+    // 표의 좁은 칸에서 두 줄로 나뉜 주소: `아이디⏎@도메인`, `아이디@도메인.a⏎c.kr`, `아이디@도메인⏎.ac.kr`
+    static WRAP: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"[A-Za-z0-9._%+\-]+ ?\n?@ ?[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*(?:\.[A-Za-z]?\n[A-Za-z]{1,3}(?:\.[A-Za-z]{2,3})?|\n\.[A-Za-z]{2,}(?:\.[A-Za-z]{2,3})?|\.[A-Za-z]{2,})",
+        )
+    });
     scan(p, &R, out, |_, _, _, _| Some((Kind::Email, 0.95)));
+    scan(p, &WRAP, out, |p, c, i, j| {
+        let t = c.get(0).map_or("", |m| m.as_str());
+        (t.contains('\n') && !p.alnum_before(i) && !p.alnum_after(j)).then_some((Kind::Email, 0.96))
+    });
 }
 
 fn card(p: &Prep, out: &mut Vec<Match>) {
@@ -407,6 +417,10 @@ fn ip(p: &Prep, out: &mut Vec<Match>) {
             return None;
         }
         let ctx = has_any(&p.before(i, 12), &["ip", "아이피", "접속", "서버"]);
+        // "5.6.1.1 취업 관련 정보" 같은 장·절 번호
+        if !ctx && oct.iter().all(|o| o.len() == 1) {
+            return None;
+        }
         Some((Kind::Ip, if ctx { 0.9 } else { 0.6 }))
     });
     scan(p, &V6, out, |p, c, i, j| {
@@ -457,7 +471,7 @@ const SURNAMES: &str = "김이박최정강조윤장임한오서신권황안송�
 const COMPOUND: [&str; 8] = [
     "남궁", "황보", "제갈", "선우", "독고", "사공", "서문", "동방",
 ];
-const NAME_STOP: [&str; 24] = [
+const NAME_STOP: [&str; 29] = [
     "연락처",
     "연락",
     "전화",
@@ -482,12 +496,48 @@ const NAME_STOP: [&str; 24] = [
     "회원",
     "주민등록번호",
     "미정",
+    "국가",
+    "기간",
+    "정부",
+    "어머",
+    "하나",
+];
+
+/// 이름 뒤에 붙는 직함(긴 것부터). 이것만으로는 이름이 아니다("소장님", "연교수").
+const TITLES: [&str; 22] = [
+    "부교수",
+    "조교수",
+    "교수",
+    "선생",
+    "소장",
+    "이사장",
+    "사장",
+    "대표",
+    "이사",
+    "부장",
+    "차장",
+    "과장",
+    "팀장",
+    "실장",
+    "원장",
+    "학장",
+    "총장",
+    "회장",
+    "박사",
+    "기사",
+    "작가",
+    "강사",
 ];
 
 /// 성씨로 시작하는 2~4글자 한글인가.
 fn plausible_name(s: &str) -> bool {
     let cs: Vec<char> = s.chars().collect();
-    if !(2..=4).contains(&cs.len()) || NAME_STOP.contains(&s) {
+    if !(2..=4).contains(&cs.len())
+        || NAME_STOP.contains(&s)
+        || TITLES
+            .iter()
+            .any(|t| s.ends_with(t) && cs.len() <= t.chars().count() + 1)
+    {
         return false;
     }
     if cs.len() >= 3 && COMPOUND.iter().any(|c| s.starts_with(c)) {
@@ -499,29 +549,45 @@ fn plausible_name(s: &str) -> bool {
 fn name(p: &Prep, out: &mut Vec<Match>) {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r"(?:성 ?명|이 ?름|예금주|대표자|신청인|작성자|담당자|수신인|환자명|보호자|세대주|임차인|임대인|계약자|피보험자|고객명|학생명)[ \t]*[:：]?[ \t]*(?P<g>[가-힣]{2,4})",
+            r"(?:성 ?명|성 ?함|이 ?름|예금주|대표자|신청인|작성자|담당자|수신인|환자명|보호자|세대주|임차인|임대인|계약자|피보험자|고객명|학생명)[ \t]*[:：]?[ \t]*(?P<g>[가-힣]{2,4})",
         )
     });
-    static HONOR: LazyLock<Regex> = LazyLock::new(|| re(r"(?P<g>[가-힣]{2,4}) ?(?:님|씨|귀하)"));
+    static HONOR: LazyLock<Regex> = LazyLock::new(|| {
+        re(&format!(
+            r"(?P<g>[가-힣]{{2,4}}) ?(?P<t>(?:{})?님|씨|귀하)",
+            TITLES.join("|")
+        ))
+    });
     let hangul_after =
         |p: &Prep, j: usize| p.chars.get(j).is_some_and(|c| ('가'..='힣').contains(c));
     scan(p, &LABEL, out, |p, _, i, j| {
         let t: String = p.chars[i..j].iter().collect();
         (!hangul_after(p, j) && plausible_name(&t)).then_some((Kind::Name, 0.85))
     });
-    scan(p, &HONOR, out, |p, _, i, j| {
+    scan(p, &HONOR, out, |p, c, i, j| {
         let t: String = p.chars[i..j].iter().collect();
+        // "이앤씨", "정예씨출판사"처럼 낱말 속의 '씨'는 호칭이 아니다: 뒤가 글자면 조사만 인정
+        if c.name("t").is_some_and(|m| m.as_str() == "씨") {
+            let end = c.get(0).map_or(j, |m| p.b2c[m.end()]);
+            let next = p.chars.get(end).copied().unwrap_or(' ');
+            let josa = "가는은이를을의와과도께에로만나랑야".contains(next)
+                && p.chars.get(end + 1) != Some(&'이');
+            if t.ends_with("이앤") || (('가'..='힣').contains(&next) && !josa) {
+                return None;
+            }
+        }
         plausible_name(&t).then_some((Kind::Name, 0.7))
     });
 }
 
 fn address(p: &Prep, out: &mut Vec<Match>) {
     const PROV: &str = "(?:서울특별시|서울시|서울|부산광역시|부산|대구광역시|대구|인천광역시|인천|광주광역시|광주|대전광역시|대전|울산광역시|울산|세종특별자치시|세종시|세종|경기도|경기|강원특별자치도|강원도|강원|충청북도|충북|충청남도|충남|전북특별자치도|전라북도|전북|전라남도|전남|경상북도|경북|경상남도|경남|제주특별자치도|제주도|제주)";
-    const STREET: &str = r"[가-힣0-9]{1,12}(?:로|길)(?:\d{1,3}번길)? ?\d{1,4}(?:-\d{1,4})?";
-    const TAIL: &str = r"(?: ?\([가-힣0-9, ]{1,15}\))?(?: ?[가-힣A-Za-z0-9]{1,12}(?:아파트|빌라|타워|빌딩|오피스텔|맨션))?(?:[ ,] ?\d{1,4}동)?(?:[ ,]? ?\d{1,4}호)?";
+    const STREET: &str =
+        r"[가-힣0-9]{1,12}(?:로|길)(?:\d{1,3}(?:번|안)길)?[ \n]?\d{1,4}(?:-\d{1,4})?(?:번지)?";
+    const TAIL: &str = r"(?: ?\([가-힣0-9, ]{1,15}\))?(?: ?[가-힣A-Za-z0-9]{1,12}(?:아파트|빌라|타워|빌딩|오피스텔|맨션))?(?:[ ,] ?[A-Za-z]?\d{0,4}동)?(?:[ ,\n]{1,3}(?:지하 ?)?\d{1,3}층)?(?:[ ,]? ?\d{1,4}호)?";
     static FULL: LazyLock<Regex> = LazyLock::new(|| {
         re(&format!(
-            r"{PROV} ?(?:[가-힣]{{1,6}}[시군구] ?){{1,2}}(?:{STREET}|[가-힣0-9]{{1,8}}(?:동|읍|면|리) ?(?:산 ?)?\d{{1,4}}(?:-\d{{1,4}})?){TAIL}"
+            r"{PROV} ?(?:[가-힣]{{1,6}}[시군구] ?){{1,2}}(?:{STREET}|[가-힣0-9]{{1,8}}(?:동|읍|면|리|가) ?(?:산 ?)?\d{{1,4}}(?:-\d{{1,4}}|가(?: ?\d{{1,4}}(?:-\d{{1,4}})?)?)?(?:번지)?){TAIL}"
         ))
     });
     static SHORT: LazyLock<Regex> =
