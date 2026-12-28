@@ -927,7 +927,22 @@ impl App {
                     ui.label("나눔고딕 Regular — Copyright (c) 2010 NHN Corporation, SIL Open Font License 1.1 (화면 표시와 글꼴이 없는 PDF를 이미지로 바꿀 때 사용).");
                     ui.separator();
                     ui.strong("오픈소스");
-                    ui.label("lopdf, hayro(PDF 렌더러), egui/eframe, tract, tokenizers 등 — 전체 목록과 라이선스는 저장소의 NOTICE 파일을 보세요.");
+                    ui.label("lopdf, hayro(PDF 렌더러), egui/eframe, tract, tokenizers 등 — 전체 목록과 고지는 아래를 펼쳐 보세요.");
+                    // 실행 파일 하나만 배포해도 고지가 따라가도록 전문을 넣어 둔다.
+                    for (title, text) in [
+                        ("LICENSE", include_str!("../../../LICENSE")),
+                        ("NOTICE", include_str!("../../../NOTICE")),
+                        (
+                            "글꼴 라이선스 전문 (SIL OFL 1.1)",
+                            include_str!("../../pdf/assets/OFL-NanumGothic.txt"),
+                        ),
+                        (
+                            "THIRD_PARTY_LICENSES",
+                            include_str!("../../../THIRD_PARTY_LICENSES.txt"),
+                        ),
+                    ] {
+                        ui.collapsing(title, |ui| ui.label(text));
+                    }
                 });
             });
         self.show_about = open;

@@ -12,6 +12,12 @@ impl eframe::App for Shell {
 }
 
 fn main() -> eframe::Result {
+    // Windows에서는 DX12만 쓴다. 기본값(모든 백엔드 초기화)은 AMD OpenGL 드라이버(atio6axx.dll)에서
+    // 0xC0000005로 죽는 PC가 있다. 다른 백엔드가 필요하면 WGPU_BACKEND 환경 변수로 바꾼다.
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("꼬리가림 (TailRedact)")
